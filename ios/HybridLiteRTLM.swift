@@ -1032,10 +1032,8 @@ public class HybridLiteRTLM: HybridLiteRTLMSpec_base, HybridLiteRTLMSpec_protoco
 
     /// Before a conversation is deleted: a stream still generating on the
     /// engine's thread is cancelled, and this waits for its last callback so
-    /// the conversation isn't freed under it. The engine completes its own
-    /// work on the conversation before that callback, and the session's
-    /// destructor waits for the task to return. Runs on `queue`, never on the
-    /// JS thread.
+    /// the conversation isn't freed under it. The session's destructor waits
+    /// for the task to return. Runs on `queue`, never on the JS thread.
     private func settleStreams() {
         guard withSnapshot({ $0.streamsInFlight }) > 0, let conversation = conversation else { return }
         Self.cancel(conversation)
@@ -1061,13 +1059,26 @@ public class HybridLiteRTLM: HybridLiteRTLMSpec_base, HybridLiteRTLMSpec_protoco
         streams.leave()
     }
 
-    /// On `queue`, before a message with `exactStats` counts the engine's
-    /// turns: wait for streams still generating, which would otherwise add
-    /// their own turns (a reply's thinking refill among them) after the count.
-    /// The engine runs the two messages one after the other anyway.
+    /// On `queue`, wait for streams still generating before counting the
+    /// engine's turns for `exactStats`. LiteRT-LM 0.20 can refill after a
+    /// stream ends, so `awaitEngineRefill` waits for that work separately.
     func awaitStreams() {
         while streams.wait(timeout: .now() + 10) == .timedOut {
             NSLog("[LiteRTLM] Still waiting for a stream to end before counting the next message's turns")
+        }
+    }
+
+    /// LiteRT-LM 0.20 refills a reply without its thought after the message completes.
+    /// Wait on `queue` outside the stream callback before reading the engine's counts.
+    /// Skip the wait while a stream is in flight because it waits for later messages too.
+    func awaitEngineRefill(_ conversation: OpaquePointer) {
+        if withSnapshot({ $0.streamsInFlight }) > 0 { return }
+        do {
+            try LiteRTLMNativeError.check(.execute, "Failed to wait for the reply refill") {
+                litert_lm_conversation_wait_until_done(conversation)
+            }
+        } catch {
+            NSLog("[LiteRTLM] %@", "\(error)")
         }
     }
     

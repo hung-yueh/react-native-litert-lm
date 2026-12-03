@@ -69,13 +69,13 @@ jobs:
           node-version: '22'
           cache: 'npm'
 
-      # litertlm-android is built for Java 21, so the Robolectric test JVM
-      # must be 21+ (see android/build.gradle toolchain block).
-      - name: Set up JDK 21
+      # litertlm-android is built for Java 25, so the Robolectric test JVM
+      # must be 25+ (see android/build.gradle toolchain block).
+      - name: Set up JDK 25
         uses: actions/setup-java@v4
         with:
           distribution: 'temurin'
-          java-version: '21'
+          java-version: '25'
           cache: 'gradle'
 
       # Robolectric downloads its android-all jar from Maven at TEST RUNTIME,

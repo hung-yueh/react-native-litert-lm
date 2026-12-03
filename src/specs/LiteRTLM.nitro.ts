@@ -295,8 +295,9 @@ export interface LLMConfig {
    * benchmark mode, and after each message `promptTokens` comes from its last
    * prefill turn, `completionTokens` and `tokensPerSecond` from its last decode
    * turn. Without it, those three are estimates (see {@link GenerationStats}).
-   * `getContextTokenCount()` is exact either way, so knowing when the context
-   * fills up doesn't need this.
+   * `getContextTokenCount()` is the engine's count either way, so knowing when
+   * the context fills up doesn't need this (on Android with LiteRT-LM 0.20, see
+   * its note on a reply with thinking).
    *
    * Set at load, for every conversation on that engine. Benchmark mode can add
    * to the time to the first token of every message: see "getStats()" in the
@@ -479,8 +480,9 @@ export interface GenerationStats {
    * system prompt or a replayed transcript if it prefilled them with this
    * message. Without it, an estimate from the message's own text (about 4
    * characters per token, far off for CJK text). On Android a reply with
-   * thinking reports the estimate here even with `exactStats`: the engine's
-   * last prefill there is the reply taken in again without its thought.
+   * thinking reports the estimate here even with `exactStats`: the SDK shows
+   * only the engine's last prefill turn, which can be the reply taken in
+   * again without its thought.
    */
   promptTokens: number;
   /**
@@ -491,9 +493,13 @@ export interface GenerationStats {
   completionTokens: number;
   /**
    * `promptTokens + completionTokens`. With `exactStats`, what the message
-   * added to `getContextTokenCount()`, except for a reply with thinking: the
-   * engine takes the thought back out of the context at the end of that
-   * message (LiteRT-LM 0.19+), so the context grows by less than this.
+   * added to `getContextTokenCount()`, except around a reply with thinking: the
+   * engine takes the thought back out of the context, so that message grows it
+   * by less than this. LiteRT-LM 0.20 then takes the reply in again after the
+   * message completes. iOS waits for that before the message resolves, unless
+   * another stream on the same native object is in flight. On Android the
+   * count read when the message completes can leave it out, and the next
+   * message then grows the context by more than its `totalTokens`.
    */
   totalTokens: number;
   /**
@@ -715,6 +721,12 @@ export interface LiteRTLM extends HybridObject<{
    * completes when the reset replays a transcript (the engine prefills it
    * with that message) or, on Android, gives up waiting for a message it
    * cancelled.
+   *
+   * On Android with LiteRT-LM 0.20, the count after a reply with thinking can
+   * leave out that reply, which the engine takes in again (without its
+   * thought) after the message completes: it lands with the next message. iOS
+   * waits for it before recording the count, unless another stream on the
+   * same native object is in flight.
    *
    * Combine with `maxContextTokens` to warn before the context window
    * (and its memory) runs out — see `getMemoryForecast()` in the JS API.

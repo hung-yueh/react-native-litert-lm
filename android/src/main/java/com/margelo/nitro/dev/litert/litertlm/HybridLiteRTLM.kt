@@ -1398,11 +1398,12 @@ class HybridLiteRTLM : HybridLiteRTLMSpec() {
  * [streamedFirstTokenMs] is null for a blocking message, which has no first
  * token to time: that reports the last prefill's time, or 0 without the engine's numbers.
  *
- * [refilled]: the reply carried channel content (thinking). LiteRT-LM 0.19+
- * then prefills the reply again without it, at the end of the same message, so
- * the engine's last prefill turn is that refill, not the prompt. The SDK
- * exposes only the last turn, so the prompt side is estimated then; the decode
- * side is still the engine's.
+ * [refilled]: the reply carried channel content (thinking). LiteRT-LM 0.19
+ * prefills the reply again without its thought at the end of the same message.
+ * LiteRT-LM 0.20 runs that refill after the message completes. The Kotlin SDK
+ * exposes only the last prefill turn and has no call to wait for the refill.
+ * The prompt side stays an estimate in both versions. The decode side still
+ * comes from the engine.
  */
 internal fun generationStats(
     engine: BenchmarkInfo?,

@@ -577,9 +577,9 @@ export function createStreamEventParser(
     <table>
       <thead><tr><th>Field</th><th>Type</th><th>Without <code>exactStats</code> (the default)</th><th>With <code>exactStats</code></th></tr></thead>
       <tbody>
-        <tr><td><code>promptTokens</code></td><td><code>number</code></td><td>Estimate: the message's text length ÷ 4.</td><td>The engine's count for the message's prefill: with the chat template's tokens, and the system prompt or a replayed transcript if it prefilled them with this message. On Android, a reply with thinking reports the estimate here: the engine's last prefill there is the reply taken in again without its thought.</td></tr>
+        <tr><td><code>promptTokens</code></td><td><code>number</code></td><td>Estimate: the message's text length ÷ 4.</td><td>The engine's count for the message's prefill: with the chat template's tokens, and the system prompt or a replayed transcript if it prefilled them with this message. On Android, a reply with thinking reports the estimate here: the SDK shows only the engine's last prefill turn, which can be the reply taken in again without its thought.</td></tr>
         <tr><td><code>completionTokens</code></td><td><code>number</code></td><td>Estimate: the reply's text length ÷ 4.</td><td>The engine's count for the message's decode, which can include the end-of-turn token when the model stopped by itself.</td></tr>
-        <tr><td><code>totalTokens</code></td><td><code>number</code></td><td>The sum of the two estimates.</td><td><code>promptTokens + completionTokens</code>: what the message added to <code>getContextTokenCount()</code>, except for a reply with thinking. The engine takes the thought back out of the context at the end of that message (LiteRT-LM 0.19+), so the context grows by less.</td></tr>
+        <tr><td><code>totalTokens</code></td><td><code>number</code></td><td>The sum of the two estimates.</td><td><code>promptTokens + completionTokens</code>: what the message added to <code>getContextTokenCount()</code>, except around a reply with thinking. The engine takes the thought back out of the context, so that message grows it by less. LiteRT-LM 0.20 then takes the reply in again after the message completes. iOS waits for that before the message resolves, unless another stream on the same native object is in flight. On Android the count read when the message completes can leave it out, and the next message then grows the context by more than its <code>totalTokens</code>.</td></tr>
         <tr><td><code>timeToFirstToken</code></td><td><code>number</code></td><td>A streamed message's own first token, in milliseconds, or <code>0</code> if no text reached the callback (say all of its budget went to thinking). <code>0</code> for a message sent without a callback.</td><td>The same for a streamed message. Without a callback, the engine's time for the message's prefill (the engine's own time to first token also counts the first decode step).</td></tr>
         <tr><td><code>totalTime</code></td><td><code>number</code></td><td colspan="2">Total generation time in milliseconds.</td></tr>
         <tr><td><code>tokensPerSecond</code></td><td><code>number</code></td><td>The estimated <code>completionTokens</code> over <code>totalTime</code>, which also covers the prefill.</td><td>The engine's decode rate for the message.</td></tr>
@@ -589,8 +589,10 @@ export function createStreamEventParser(
   <p>
     The estimates are about 4 characters per token, which is far off for CJK
     text: a 331-character Japanese prompt of 218 tokens is estimated at 83, and
-    its 128-token reply at 50. <code>getContextTokenCount()</code> is exact with
-    or without the flag, so knowing when the context fills up doesn't need it.
+    its 128-token reply at 50. <code>getContextTokenCount()</code> is the
+    engine's count with or without the flag, so knowing when the context fills
+    up doesn't need it (on Android with LiteRT-LM 0.20, see its note on a reply
+    with thinking).
   </p>
   <p>
     <code>exactStats</code> is set at load and creates the engine in benchmark
@@ -630,6 +632,11 @@ export function createStreamEventParser(
     message it cancelled. The engine prefills the system prompt and tool
     schemas with the first message, so the count includes them from then on:
     right after <code>loadModel()</code> or a reset, it leaves them out.
+    On <span class="pill android">Android</span> with LiteRT-LM 0.20, the count
+    after a reply with thinking can leave out that reply, which the engine
+    takes in again (without its thought) after the message completes: it lands
+    with the next message. iOS waits for it before recording the count, unless
+    another stream on the same native object is in flight.
     Combine with <code>maxContextTokens</code> to
     warn before the context window (and its memory) runs out — see
     <code>getMemoryForecast()</code> on the

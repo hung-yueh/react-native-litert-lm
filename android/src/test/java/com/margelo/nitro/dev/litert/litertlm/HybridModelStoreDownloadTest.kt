@@ -995,6 +995,10 @@ class HybridModelStoreDownloadTest {
      * descriptor stays open. A stream or socket left open is closed only when
      * a garbage collection finds it, so the count is taken again when a
      * collection ran in between.
+     *
+     * The JDK keeps an idle connection open for the next request, and this
+     * count cannot tell that from a leak, so the error responses here close
+     * the connection (`Connection: close`).
      */
     private fun assertFailuresLeaveNothingOpen(download: (Int) -> Unit) {
         assumeTrue("needs a JVM that counts open file descriptors", system != null && fdCount?.declaringClass?.isInstance(system) == true)
@@ -1032,7 +1036,7 @@ class HybridModelStoreDownloadTest {
     @Test
     fun anHttpErrorLeavesNoSocketOpen() {
         assertFailuresLeaveNothingOpen { i ->
-            server.enqueue(MockResponse().setResponseCode(404).setBody("Not here"))
+            server.enqueue(MockResponse().setResponseCode(404).setBody("Not here").setHeader("Connection", "close"))
             val (_, error) = await(store.downloadFile(url("/none$i.litertlm"), "none$i.litertlm", "{}", "") {})
             assertTrue("got: $error", error!!.message!!.contains("HTTP 404"))
         }
@@ -1042,7 +1046,7 @@ class HybridModelStoreDownloadTest {
     fun aServerErrorOnTheContinuationLeavesNoSocketOpen() {
         leavePartial("again503.litertlm", cut = 100 * 1024)
         assertFailuresLeaveNothingOpen {
-            server.enqueue(MockResponse().setResponseCode(503).setBody("Busy"))
+            server.enqueue(MockResponse().setResponseCode(503).setBody("Busy").setHeader("Connection", "close"))
             val (_, error) = await(store.downloadFile(url("/again503.litertlm"), "again503.litertlm", "{}", "") {})
             assertTrue("got: $error", error!!.message!!.contains("HTTP 503"))
             assertEquals(100L * 1024, File(modelsDir, "again503.litertlm.tmp").length())
