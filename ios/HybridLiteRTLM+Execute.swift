@@ -471,6 +471,7 @@ extension HybridLiteRTLM {
         }
         defer { if let optionalArgs = optionalArgs { litert_lm_conversation_optional_args_delete(optionalArgs) } }
         // exactStats: the engine's turns so far; this message's are the next ones.
+        if exactStats { awaitEngineRefill(conversation) }
         let mark = exactStats ? Self.engineTurnMark(conversation) : nil
         let startTime = Date()
         let result: String
@@ -492,6 +493,9 @@ extension HybridLiteRTLM {
         }
         let endTime = Date()
 
+        if withSnapshot({ $0.epoch }) == epoch {
+            awaitEngineRefill(conversation)
+        }
         commitExecuteTurn(
             epoch: epoch,
             inputTurns: inputTurns,
@@ -594,9 +598,9 @@ extension HybridLiteRTLM {
 
     /// One message's numbers: the first prefill and decode turns added since
     /// `mark`, or nil if the engine can't say (the stats are then estimated).
-    /// The first, not the last: since LiteRT-LM 0.19 a reply that thought
-    /// ends with a second prefill, which refills the reply without its
-    /// thought (the "refill"), in the same message.
+    /// The first prefill is the prompt. LiteRT-LM 0.20 prefills the reply
+    /// again without its thought after the message completes.
+    /// `awaitEngineRefill` waits for that second prefill.
     static func engineTurn(_ conversation: OpaquePointer, since mark: EngineTurnMark) -> EngineTurn? {
         withBenchmarkInfo(conversation) { info in
             let now = try turnCounts(info)

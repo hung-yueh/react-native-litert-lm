@@ -572,12 +572,11 @@ final class HybridLiteRTLMIntegrationTests: XCTestCase {
         let replayed = try await send("after a replaying reset", "What is my lucky number?", 16)
         XCTAssertGreaterThan(replayed.promptTokens, 30, "the prefill holds the transcript")
 
-        // Thinking. LiteRT-LM 0.19.1 takes a reply's thought back out of the
-        // context at the end of the same message: it rewinds and prefills the
-        // reply again without its thought (a second prefill turn, the refill).
-        // So a reply that thought grew the context by its prompt plus the
-        // refilled answer, less than its total; promptTokens is still its own
-        // prompt (the first prefill turn), not the refill.
+        // Thinking. LiteRT-LM 0.20 rewinds and prefills the reply again
+        // without its thought after the message completes.
+        // The wrapper waits for that second prefill before recording the count.
+        // The prompt and refilled answer grow the context by less than the total.
+        // promptTokens still counts the message's own prompt.
         func checkRefill(_ label: String, _ m: (stats: GenerationStats, grew: Double, reply: String,
                                                 prefills: Int, decodes: Int)) {
             XCTAssertEqual(m.prefills, 2, "\(label): the prompt and the refill")
@@ -595,9 +594,9 @@ final class HybridLiteRTLMIntegrationTests: XCTestCase {
         XCTAssertTrue(thought.reply.contains("391"), "the answer after the thought: \(thought.reply)")
         XCTAssertGreaterThan(thought.stats.completionTokens, 20, "no thought in the reply: \(thought.reply)")
         checkRefill("the reply with thinking", thought)
-        // The next message, with thinking off, adds up again (one prefill
-        // turn) unless it thinks too: on 0.19.1 Gemma 4 E2B goes on thinking
-        // after a reply that thought, so check whichever it did.
+        // The wrapper has waited for the first reply's refill before this message runs.
+        // The next message adds up if it has a single prefill.
+        // If it thinks too, check its own refill.
         let afterThought = try await measure("the message after it", "Now add 9 to it. Reply with the number only.", 16)
         if afterThought.prefills == 1 {
             XCTAssertEqual(afterThought.stats.totalTokens, afterThought.grew, "the message after a reply with thinking")

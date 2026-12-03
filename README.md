@@ -595,7 +595,7 @@ Lower-level pieces are exported too, so you can drive the steps yourself: `fetch
 | --- | --- |
 | React Native | 0.76+ |
 | react-native-nitro-modules | 0.37.1+ |
-| LiteRT-LM engine | 0.19.1 |
+| LiteRT-LM engine | 0.20.0 |
 | Android | API 26+, arm64-v8a — CPU (all), GPU (where OpenCL is present), NPU |
 | iOS | 15.1+, arm64 — CPU, GPU (Metal; auto-fallback to CPU) |
 
@@ -639,7 +639,7 @@ React Native (TypeScript)
 Multi-tier suite that runs on CI without a device. From a fresh clone, run `npm install && npm run specs` first: the native builds need the Nitro code that `npm run specs` generates into `nitrogen/generated/`, which isn't checked in.
 
 - **JS/TS (Jest):** `npm test` — memory estimator (golden values), forecast/budget logic, bundle pre-flight, error typing, stream-event and tool-call parsing, embedding helpers, ring-buffer tracker, hook & factory behavior, HTTPS guard.
-- **Android (Robolectric):** `cd example/android && ./gradlew :react-native-litert-lm:testDebugUnitTest` — covers path-traversal/HTTPS guards, memory telemetry, and error paths. Requires a JDK 21+ test launcher (the litertlm-android AAR is built for Java 21); Gradle picks one up via toolchain auto-detection, or set `org.gradle.java.installations.paths`.
+- **Android (Robolectric):** `cd example/android && ./gradlew :react-native-litert-lm:testDebugUnitTest` — covers path-traversal/HTTPS guards, memory telemetry, and error paths. Requires a JDK 25+ test launcher (the litertlm-android AAR is built for Java 25); Gradle picks one up via toolchain auto-detection, or set `org.gradle.java.installations.paths`.
 - **iOS (XCTest):** the example's `withLibraryTestSpecs` config plugin adds the library's test spec to the generated Podfile, so after `cd example && npx expo prebuild`, run `cd example/ios && xcodebuild test -workspace LLMTest.xcworkspace -scheme react-native-litert-lm-Unit-Tests -destination 'platform=iOS Simulator,name=iPhone 17'`.
 
 The Jest tier also includes a **config-parity contract test** (every `LLMConfig` key must be forwarded by `useModel` or explicitly excluded) and a **device-baseline guardrail** that validates the memory cost model against peak-RSS numbers recorded in [`scripts/memory-baseline.json`](scripts/memory-baseline.json).

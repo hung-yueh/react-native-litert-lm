@@ -2,9 +2,9 @@
   "name": "react-native-litert-lm",
   "version": "0.9.0",
   "litertLm": {
-    "version": "0.19.1",
-    "androidMavenVersion": "0.19.1",
-    "iosGitTag": "v0.19.1"
+    "version": "0.20.0",
+    "androidMavenVersion": "0.20.0",
+    "iosGitTag": "v0.20.0"
   },
   "description": "High-performance LLM inference for React Native using LiteRT-LM. Optimized for Gemma 4 and other on-device language models.",
   "license": "MIT",

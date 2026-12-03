@@ -976,10 +976,13 @@ class HybridLiteRTLMInstrumentedTest {
      * it added to getContextTokenCount(), streamed or blocking, ending at the
      * limit or by itself, in the first message of a conversation or a later
      * one, after a reset (one that cancels a message, one with a system prompt,
-     * one replaying a transcript). Not after a reply with thinking, whose
-     * thought the engine takes back out. The flag holds for one load; without
-     * it, the stats are the estimate. A reset, unload(), close() or new load
-     * leaves no stats behind.
+     * one replaying a transcript). A reply with thinking grows the context by
+     * less than its total. LiteRT-LM 0.19 refills the reply without its thought
+     * before the message ends. LiteRT-LM 0.20 refills it after the message
+     * completes. The Kotlin SDK has no call to wait for it. The following
+     * message can count that refill as extra growth. The flag holds for one
+     * load. Without it, the stats are estimates. A reset, unload(), close()
+     * or new load leaves no stats behind.
      */
     @OptIn(com.google.ai.edge.litertlm.ExperimentalApi::class)
     @Test
@@ -1077,30 +1080,33 @@ class HybridLiteRTLMInstrumentedTest {
             val replayed = send("after a replaying reset", "What is my lucky number?", 16.0, startsFrom = 0.0)
             assertTrue("the prefill holds the transcript: ${replayed.promptTokens}", replayed.promptTokens > 30)
 
-            // Thinking: the engine takes a reply's thought back out of the context.
-            // LiteRT-LM 0.19 does it at the end of the same message, by prefilling
-            // the reply again without it, so the engine's last prefill turn is that
-            // refill. The SDK shows only the last turn, so the prompt side of a
-            // reply that thought is the estimate; the decode side is still the
-            // engine's, thought included. The context grows by less than the total.
-            // (0.18.1 took the thought out at the start of the next message.)
+            // LiteRT-LM 0.19 takes a reply in again without its thought before
+            // reporting the message done. LiteRT-LM 0.20 refills it in the background
+            // after the message completes. The Kotlin SDK has no call to wait for it.
+            // The prompt side is estimated in both versions. The decode count still
+            // includes the thought. The context grows by less than the total.
             val thinking = ThinkingOptions(true, null)
             llm.resetConversation(null, null, null, null)
             val thoughtPrompt = "What is 17 × 23? Reply with the number only."
             val (thought, thoughtGrew, thoughtReply) =
                 measure("a reply with thinking", thoughtPrompt, 256.0, thinking = thinking)
             val (afterThought, afterThoughtGrew, _) =
-                measure("the message after it", "Now add 9 to it. Reply with the number only.", 16.0)
+                measure(
+                    "the message after it", "Now add 9 to it. Reply with the number only.", 16.0,
+                    thinking = ThinkingOptions(false, null),
+                )
             println("[android-int][exact-stats] the thought taken out: ${thought.totalTokens - thoughtGrew} tokens")
+            println("[android-int][exact-stats] the reply taken in again after it ended: ${afterThoughtGrew - afterThought.totalTokens} tokens")
             assertTrue("no thought in the reply: $thoughtReply", thought.completionTokens > 20)
             assertEquals("the prompt side is the estimate", thoughtPrompt.length / 4.0, thought.promptTokens, 0.0)
             assertTrue(
                 "the reply with thinking: grew $thoughtGrew, total ${thought.totalTokens}",
                 thoughtGrew < thought.totalTokens,
             )
+            // The counts can match if the refill finished before the earlier count was read.
             assertTrue(
                 "the message after it: grew $afterThoughtGrew, total ${afterThought.totalTokens}",
-                afterThoughtGrew <= afterThought.totalTokens,
+                afterThoughtGrew >= afterThought.totalTokens,
             )
 
             // A stream whose whole budget goes to thinking sends no reply text, only its
