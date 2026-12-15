@@ -1400,8 +1400,10 @@ class HybridLiteRTLM : HybridLiteRTLMSpec() {
  *
  * [refilled]: the reply carried channel content (thinking). LiteRT-LM 0.19
  * prefills the reply again without its thought at the end of the same message.
- * LiteRT-LM 0.20 runs that refill after the message completes. The Kotlin SDK
- * exposes only the last prefill turn and has no call to wait for the refill.
+ * LiteRT-LM 0.20 runs that refill after the message completes: a blocking
+ * sendMessage returns after it, a stream's last callback can come before it.
+ * The Kotlin SDK exposes only the last prefill turn and has no call to wait for
+ * the refill after a stream.
  * The prompt side stays an estimate in both versions. The decode side still
  * comes from the engine.
  */

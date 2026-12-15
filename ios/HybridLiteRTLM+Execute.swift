@@ -493,9 +493,7 @@ extension HybridLiteRTLM {
         }
         let endTime = Date()
 
-        if withSnapshot({ $0.epoch }) == epoch {
-            awaitEngineRefill(conversation)
-        }
+        // litert_lm_conversation_send_message returns after the engine's refill.
         commitExecuteTurn(
             epoch: epoch,
             inputTurns: inputTurns,
@@ -599,8 +597,9 @@ extension HybridLiteRTLM {
     /// One message's numbers: the first prefill and decode turns added since
     /// `mark`, or nil if the engine can't say (the stats are then estimated).
     /// The first prefill is the prompt. LiteRT-LM 0.20 prefills the reply
-    /// again without its thought after the message completes.
-    /// `awaitEngineRefill` waits for that second prefill.
+    /// again without its thought after the message completes. A blocking
+    /// message returns after that second prefill; after a stream,
+    /// `awaitEngineRefill` waits for it.
     static func engineTurn(_ conversation: OpaquePointer, since mark: EngineTurnMark) -> EngineTurn? {
         withBenchmarkInfo(conversation) { info in
             let now = try turnCounts(info)

@@ -1068,8 +1068,10 @@ public class HybridLiteRTLM: HybridLiteRTLMSpec_base, HybridLiteRTLMSpec_protoco
         }
     }
 
-    /// LiteRT-LM 0.20 refills a reply without its thought after the message completes.
-    /// Wait on `queue` outside the stream callback before reading the engine's counts.
+    /// LiteRT-LM 0.20 refills a reply without its thought once its decode ends, and a
+    /// stream's last callback can come before that refill is done. A blocking message
+    /// returns after the refill. Wait on `queue` outside the stream callback before
+    /// reading the engine's counts.
     /// Skip the wait while a stream is in flight because it waits for later messages too.
     func awaitEngineRefill(_ conversation: OpaquePointer) {
         if withSnapshot({ $0.streamsInFlight }) > 0 { return }

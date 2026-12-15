@@ -979,8 +979,9 @@ class HybridLiteRTLMInstrumentedTest {
      * one replaying a transcript). A reply with thinking grows the context by
      * less than its total. LiteRT-LM 0.19 refills the reply without its thought
      * before the message ends. LiteRT-LM 0.20 refills it after the message
-     * completes. The Kotlin SDK has no call to wait for it. The following
-     * message can count that refill as extra growth. The flag holds for one
+     * completes. A blocking message returns after the refill. After a stream,
+     * the Kotlin SDK has no call to wait for it, and the following message can
+     * count that refill as extra growth. The flag holds for one
      * load. Without it, the stats are estimates. A reset, unload(), close()
      * or new load leaves no stats behind.
      */
@@ -1082,7 +1083,8 @@ class HybridLiteRTLMInstrumentedTest {
 
             // LiteRT-LM 0.19 takes a reply in again without its thought before
             // reporting the message done. LiteRT-LM 0.20 refills it in the background
-            // after the message completes. The Kotlin SDK has no call to wait for it.
+            // after the message completes. After a stream, the Kotlin SDK has no call
+            // to wait for it.
             // The prompt side is estimated in both versions. The decode count still
             // includes the thought. The context grows by less than the total.
             val thinking = ThinkingOptions(true, null)
@@ -1120,6 +1122,23 @@ class HybridLiteRTLMInstrumentedTest {
             // Its estimated prompt leaves out the chat template, so its total can be
             // below what the context grew (0.19.1 emulator: total 19, grew 33).
             println("[android-int][exact-stats] all thought: grew $silentGrew, total ${silent.totalTokens}")
+
+            // A blocking message returns after the refill, so its count already holds
+            // the reply, and the next message adds exactly its own total.
+            llm.resetConversation(null, null, null, null)
+            val (blockingThought, blockingThoughtGrew, blockingReply) =
+                measure("a blocking reply with thinking", thoughtPrompt, 256.0, stream = false, thinking = thinking)
+            val (afterBlocking, afterBlockingGrew, _) =
+                measure(
+                    "the message after it", "Now add 9 to it. Reply with the number only.", 16.0,
+                    thinking = ThinkingOptions(false, null),
+                )
+            assertTrue("no thought in the blocking reply: $blockingReply", blockingThought.completionTokens > 20)
+            assertTrue(
+                "the blocking reply with thinking: grew $blockingThoughtGrew, total ${blockingThought.totalTokens}",
+                blockingThoughtGrew < blockingThought.totalTokens,
+            )
+            assertEquals("the message after a blocking reply with thinking", afterBlocking.totalTokens, afterBlockingGrew, 0.0)
 
             llm.resetConversation(null, null, null, null)
             val exactCjk = send("CJK", cjk, 64.0)

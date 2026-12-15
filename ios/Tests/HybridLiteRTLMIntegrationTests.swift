@@ -574,7 +574,8 @@ final class HybridLiteRTLMIntegrationTests: XCTestCase {
 
         // Thinking. LiteRT-LM 0.20 rewinds and prefills the reply again
         // without its thought after the message completes.
-        // The wrapper waits for that second prefill before recording the count.
+        // A blocking message returns after that second prefill. After a stream,
+        // the wrapper waits for it before recording the count.
         // The prompt and refilled answer grow the context by less than the total.
         // promptTokens still counts the message's own prompt.
         func checkRefill(_ label: String, _ m: (stats: GenerationStats, grew: Double, reply: String,
@@ -603,6 +604,20 @@ final class HybridLiteRTLMIntegrationTests: XCTestCase {
         } else {
             print("[integration][exact-stats] the message after it thought too: \(afterThought.reply.debugDescription)")
             checkRefill("the message after it", afterThought)
+        }
+
+        // A blocking message: the engine returns after the refill.
+        try bridge.resetConversation(historyJson: nil, systemPrompt: nil)
+        let blockingThought = try await measure("a blocking reply with thinking",
+                                                "What is 17 × 23? Reply with the number only.", 1024,
+                                                stream: false, thinking: thinking)
+        XCTAssertTrue(blockingThought.reply.contains("391"), "the answer after the thought: \(blockingThought.reply)")
+        checkRefill("the blocking reply with thinking", blockingThought)
+        let afterBlocking = try await measure("the message after it", "Now add 9 to it. Reply with the number only.", 16)
+        if afterBlocking.prefills == 1 {
+            XCTAssertEqual(afterBlocking.stats.totalTokens, afterBlocking.grew, "the message after a blocking reply with thinking")
+        } else {
+            checkRefill("the message after it", afterBlocking)
         }
 
         // A stream whose whole budget goes to thinking sends no text: no first
