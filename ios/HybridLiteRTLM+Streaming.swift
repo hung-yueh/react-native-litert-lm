@@ -85,6 +85,7 @@ extension HybridLiteRTLM {
             }
         }
         // exactStats: the engine's turns so far; this message's are the next ones.
+        if exactStats { awaitEngineRefill(conversation) }
         let mark = exactStats ? Self.engineTurnMark(conversation) : nil
         let ctx = ExecuteStreamContext(
             userLabel: userLabel, inputTurns: inputTurns, epoch: epoch,
@@ -205,13 +206,16 @@ extension HybridLiteRTLM {
         ctx.fullResponse = finalText
 
         let endTime = Date()
-        // The engine is done with the conversation (see settleStreams()).
+        // The last callback ends the stream. The engine can still have a refill pending.
         streamEnded()
         // The engine's numbers (exactStats) are read on `queue`, never here:
         // this callback must not call into the conversation. A message sent
         // during this stream can commit first; the mark keeps this message's
         // own turns apart from its.
         queue.async {
+            if self.withSnapshot({ $0.epoch }) == ctx.epoch {
+                self.awaitEngineRefill(ctx.conversation)
+            }
             self.commitExecuteTurn(
                 epoch: ctx.epoch,
                 inputTurns: ctx.inputTurns,

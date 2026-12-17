@@ -2,5 +2,33 @@
   "$comment": "Peak-RSS baselines for scripts/device-memory-scenarios.md Scenario 3. Populate per device on first run; fail the scenario if a run exceeds baseline × 1.10.",
   "model": "gemma-4-E2B-it.litertlm",
   "flow": "load + 20 streamed turns + 1 multimodal turn + unload",
-  "baselines": {}
+  "baselines": {
+    "pixel-8a-cpu": {
+      "peakResidentBytes": 2528681984,
+      "modelFileSizeBytes": 2588147712,
+      "availableMemoryBytes": 3673235456,
+      "config": {
+        "backend": "cpu",
+        "maxContextTokens": 4096
+      }
+    },
+    "iphone-18-pro-cpu": {
+      "peakResidentBytes": 3475144704,
+      "modelFileSizeBytes": 2588147712,
+      "availableMemoryBytes": 6424525080,
+      "config": {
+        "backend": "cpu",
+        "maxContextTokens": 4096
+      }
+    },
+    "iphone-18-pro-gpu": {
+      "peakResidentBytes": 3123314688,
+      "modelFileSizeBytes": 2588147712,
+      "availableMemoryBytes": 6424492312,
+      "config": {
+        "backend": "gpu",
+        "maxContextTokens": 4096
+      }
+    }
+  }
 }
