@@ -296,7 +296,7 @@ export interface LLMConfig {
    * prefill turn, `completionTokens` and `tokensPerSecond` from its last decode
    * turn. Without it, those three are estimates (see {@link GenerationStats}).
    * `getContextTokenCount()` is the engine's count either way, so knowing when
-   * the context fills up doesn't need this (on Android with LiteRT-LM 0.20, see
+   * the context fills up doesn't need this (on Android, see
    * its note on a streamed reply with thinking).
    *
    * Set at load, for every conversation on that engine. Benchmark mode can add
@@ -495,8 +495,8 @@ export interface GenerationStats {
    * `promptTokens + completionTokens`. With `exactStats`, what the message
    * added to `getContextTokenCount()`, except around a reply with thinking: the
    * engine takes the thought back out of the context, so that message grows it
-   * by less than this. LiteRT-LM 0.20 then takes the reply in again after the
-   * message completes. iOS waits for that before the message resolves, unless
+   * by less than this. Since LiteRT-LM 0.20 it then takes the reply in again,
+   * which can finish after the message completes. iOS waits for that before the message resolves, unless
    * another stream on the same native object is in flight. On Android the
    * count read when a streamed reply with thinking completes can leave it out,
    * and the next message then grows the context by more than its
@@ -724,7 +724,7 @@ export interface LiteRTLM extends HybridObject<{
    * with that message) or, on Android, gives up waiting for a message it
    * cancelled.
    *
-   * On Android with LiteRT-LM 0.20, the count after a streamed reply with
+   * On Android, since LiteRT-LM 0.20, the count after a streamed reply with
    * thinking can leave out that reply, which the engine takes in again (without its
    * thought) after the message completes: it lands with the next message. iOS
    * waits for it before recording the count, unless another stream on the
@@ -779,7 +779,7 @@ export interface LiteRTLM extends HybridObject<{
    * A message that doesn't fit in what is left of the context rejects with
    * `CONTEXT_FULL`. After any message the engine fails, the conversation's
    * next message first replays its answered turns into a fresh engine
-   * conversation (one re-prefill): through LiteRT-LM 0.19.1 the engine fails
+   * conversation (one re-prefill): through LiteRT-LM 0.20.1 the engine failed
    * every later message on a conversation that failed one ("Task failed with
    * state: 7"). Through `createLLM()`, that is automatic; on the raw native
    * object, call `resetConversation()` with the history yourself.

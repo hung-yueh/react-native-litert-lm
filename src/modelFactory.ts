@@ -574,7 +574,7 @@ export function createLLM(options?: CreateLLMOptions): LiteRTLMInstance {
 
   /**
    * After a message the engine failed, its native conversation is dead:
-   * through LiteRT-LM 0.19.1 every later message on it fails at once ("Task
+   * through LiteRT-LM 0.20.1 every later message on it failed at once ("Task
    * failed with state: 7"), until a reset. Keep the conversation's answered
    * turns instead, so its next message replays them into a fresh native
    * conversation (one re-prefill). Three failures leave the native

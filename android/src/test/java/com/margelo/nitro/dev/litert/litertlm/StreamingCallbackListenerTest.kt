@@ -79,6 +79,16 @@ class StreamingCallbackListenerTest {
         assertEquals("It is 4.", history.single().content)
     }
 
+    @Test
+    fun theMessageThatEndsATurnSendsNoToken() {
+        // LiteRT-LM 0.21 ends a stream with a message that has no content.
+        val listener = listener()
+        listener.onMessage(com.google.ai.edge.litertlm.Message.model("4"))
+        listener.onMessage(com.google.ai.edge.litertlm.Message.model())
+        listener.onDone()
+        assertEquals(listOf("token(4, false)", "token(, true)"), events)
+    }
+
     private val engine = BenchmarkInfo(
         initTimeInSecond = 1.0,
         // The conversation's first turn: a later message must not report it.

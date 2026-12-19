@@ -697,11 +697,12 @@ final class HybridLiteRTLMIntegrationTests: XCTestCase {
     /// A message that fails, here one that fits in the context but not in what
     /// is left of it, with and without LLMConfig.exactStats. LiteRT-LM 0.19.1
     /// rejects it before its prefill starts (RESOURCE_EXHAUSTED: "Not enough
-    /// space left in the context window for the input"). As in 0.18.1, every
-    /// later message in that conversation then waits on the failed one and
-    /// fails at once ("Task failed with state: 7": a task it depends on
-    /// failed), with or without the flag, until a reset. After the reset, the
-    /// flag's numbers are the engine's again.
+    /// space left in the context window for the input"). Through 0.20.1 every
+    /// later message in that conversation then waited on the failed one and
+    /// failed at once ("Task failed with state: 7": a task it depends on
+    /// failed), with or without the flag, until a reset. Since 0.21.0 the
+    /// engine forgets the rejected input, and the next messages run. After the
+    /// reset, the flag's numbers are the engine's again.
     func testXc_ExactStatsAfterAFailedMessage() async throws {
         guard let path = Self.modelPath else {
             throw XCTSkip("No model: set TEST_RUNNER_LITERTLM_TEST_MODEL")
@@ -752,7 +753,7 @@ final class HybridLiteRTLMIntegrationTests: XCTestCase {
         }
         await awaitTeardowns()
         for (exact, outcomes) in later {
-            XCTAssertTrue(outcomes.count == 2 && outcomes.allSatisfy { $0.hasPrefix("failed") },
+            XCTAssertTrue(outcomes.count == 2 && outcomes.allSatisfy { $0.hasPrefix("ran") },
                           "\(exact ? "with" : "without") the flag, the messages after a failed one: \(outcomes)")
         }
     }
@@ -806,7 +807,7 @@ final class HybridLiteRTLMIntegrationTests: XCTestCase {
     /// after it fails at once with RESOURCE_EXHAUSTED ("Max number of tokens
     /// reached, the context window is full.", which TS reports as
     /// CONTEXT_FULL), each on its own: not the "Task failed with state: 7"
-    /// chain a failed prefill leaves (testXc). A reset recovers.
+    /// chain a failed prefill left through 0.20.1 (testXc). A reset recovers.
     func testXe_ContextOverflowThenAnotherMessage() async throws {
         guard let path = Self.modelPath else {
             throw XCTSkip("No model: set TEST_RUNNER_LITERTLM_TEST_MODEL")
