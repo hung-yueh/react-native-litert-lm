@@ -108,6 +108,19 @@ npx expo run:ios      # or run:android
 
 **Bare React Native** — `cd ios && pod install` (iOS) / `cd android && ./gradlew clean` (Android).
 
+**Android apps that also use LiteRT** — LiteRT-LM 0.21.0 brings in `litert-ynnpack:2.5.0`, which has the same `org.tensorflow.lite` classes as `litert`. If your app also depends on `com.google.ai.edge.litert:litert`, the build fails with duplicate classes. In the `build.gradle` that declares it, replace `litert` with `litert-ynnpack:2.5.0`, and exclude `litert` from `litert-gpu`:
+
+```groovy
+dependencies {
+    // in place of com.google.ai.edge.litert:litert
+    implementation("com.google.ai.edge.litert:litert-ynnpack:2.5.0")
+    // only if you use litert-gpu
+    implementation("com.google.ai.edge.litert:litert-gpu:2.5.0") {
+        exclude group: "com.google.ai.edge.litert", module: "litert"
+    }
+}
+```
+
 > Only ARM devices/simulators are supported. x86_64 Android emulators are not.
 
 ## Quick Start

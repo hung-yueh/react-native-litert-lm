@@ -97,6 +97,21 @@ describe("errorCodeForStatus", () => {
     expect(errorCodeForStatus("RESOURCE_EXHAUSTED", "load", full)).toBe("OUT_OF_MEMORY");
   });
 
+  it.each([
+    "Input token ids are too long. Exceeding the maximum number of tokens allowed: 3000 >= 2048",
+    "Chosen prefill work group size exceeds available state entries (12).",
+    "Prefill input length exceeds available state entries (remaining capacity: 12).",
+    "Prefill length (3000) plus current step (0) exceeds max sequence length (2048).",
+    "Padded prefill length (128) plus current step (1984) exceeds NPU context size (2048).",
+    "Required tokens (3000) exceeds maximum supported NPU context size (2048).",
+    "Required tokens (3000) exceeds max_num_tokens (2048).",
+    "Any other text. [type.googleapis.com/odml.litert_lm.ContextLimitReached='']",
+  ])("a message with no room in the context (LiteRT-LM 0.21.0) is CONTEXT_FULL: %s", (text) => {
+    const e = toLiteRTLMError(new Error(`[LiteRTLM:execute:RESOURCE_EXHAUSTED] ${text}`), "execute");
+    expect(e.code).toBe("CONTEXT_FULL");
+    expect(isMemoryError(e)).toBe(false);
+  });
+
   it("a full context window is CONTEXT_FULL end to end, and not a memory error", () => {
     const e = toLiteRTLMError(
       new Error(
