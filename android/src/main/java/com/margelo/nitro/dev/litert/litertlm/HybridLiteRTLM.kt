@@ -1311,7 +1311,7 @@ class HybridLiteRTLM : HybridLiteRTLMSpec() {
 
                     try {
                         withVisualBudget {
-                            conv.sendMessageAsync(
+                            conv.sendMessageStream(
                                 message = userMsg,
                                 callback = listener,
                                 repetitionPenaltyConfig = repetitionPenaltyConfig,

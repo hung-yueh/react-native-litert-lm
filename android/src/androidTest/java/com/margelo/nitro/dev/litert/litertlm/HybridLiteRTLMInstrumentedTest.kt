@@ -1091,7 +1091,7 @@ class HybridLiteRTLMInstrumentedTest {
             llm.resetConversation(null, null, null, null)
             val thoughtPrompt = "What is 17 × 23? Reply with the number only."
             val (thought, thoughtGrew, thoughtReply) =
-                measure("a reply with thinking", thoughtPrompt, 256.0, thinking = thinking)
+                measure("a reply with thinking", thoughtPrompt, 1024.0, thinking = thinking)
             val (afterThought, afterThoughtGrew, _) =
                 measure(
                     "the message after it", "Now add 9 to it. Reply with the number only.", 16.0,
@@ -1127,7 +1127,7 @@ class HybridLiteRTLMInstrumentedTest {
             // the reply, and the next message adds exactly its own total.
             llm.resetConversation(null, null, null, null)
             val (blockingThought, blockingThoughtGrew, blockingReply) =
-                measure("a blocking reply with thinking", thoughtPrompt, 256.0, stream = false, thinking = thinking)
+                measure("a blocking reply with thinking", thoughtPrompt, 1024.0, stream = false, thinking = thinking)
             val (afterBlocking, afterBlockingGrew, _) =
                 measure(
                     "the message after it", "Now add 9 to it. Reply with the number only.", 16.0,
@@ -1243,11 +1243,11 @@ class HybridLiteRTLMInstrumentedTest {
 
     /**
      * A message that fails, here one that fits in the context but not in what
-     * is left of it, with and without LLMConfig.exactStats. In LiteRT-LM 0.18.1
-     * every later message in that conversation waits on the failed one and
-     * fails at once ("Task failed with state: 7": a task it depends on
-     * failed), with or without the flag, until a reset. So none of them starts
-     * a benchmark turn after the one the failed prefill left open. After the
+     * is left of it, with and without LLMConfig.exactStats. Through LiteRT-LM
+     * 0.20.1 every later message in that conversation waited on the failed one
+     * and failed at once ("Task failed with state: 7": a task it depends on
+     * failed), with or without the flag, until a reset. Since 0.21.0 the
+     * engine forgets the rejected input, and the next messages run. After the
      * reset, the flag's numbers are the engine's again.
      */
     @Test
@@ -1294,7 +1294,7 @@ class HybridLiteRTLMInstrumentedTest {
         for ((exact, outcomes) in later) {
             assertTrue(
                 "${if (exact) "with" else "without"} the flag, the messages after a failed one: $outcomes",
-                outcomes.size == 2 && outcomes.all { it.startsWith("failed") },
+                outcomes.size == 2 && outcomes.all { it.startsWith("ran") },
             )
         }
     }

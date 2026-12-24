@@ -63,7 +63,7 @@
       <tbody>
         <tr><td>React Native</td><td>0.76+</td></tr>
         <tr><td><code>react-native-nitro-modules</code></td><td>0.37.1+</td></tr>
-        <tr><td>LiteRT-LM engine (bundled)</td><td>0.20.1</td></tr>
+        <tr><td>LiteRT-LM engine (bundled)</td><td>0.21.0</td></tr>
         <tr><td>Android</td><td>API 26+, arm64-v8a</td></tr>
         <tr><td>iOS</td><td>15.1+, arm64</td></tr>
       </tbody>
@@ -105,6 +105,28 @@ cd ios &amp;&amp; pod install
 
 # Android
 cd android &amp;&amp; ./gradlew clean</code></pre>
+  </div>
+
+  <h3 id="android-litert">Android apps that also use LiteRT</h3>
+  <p>
+    LiteRT-LM 0.21.0 brings in <code>litert-ynnpack:2.5.0</code>, which has
+    the same <code>org.tensorflow.lite</code> classes as <code>litert</code>.
+    If your app also depends on <code>com.google.ai.edge.litert:litert</code>,
+    the build fails with duplicate classes. In the <code>build.gradle</code>
+    that declares it, replace <code>litert</code> with
+    <code>litert-ynnpack:2.5.0</code>, and exclude <code>litert</code> from
+    <code>litert-gpu</code>:
+  </p>
+  <div class="code">
+    <div class="code-head"><span>build.gradle</span></div>
+    <pre><code>dependencies {
+    // in place of com.google.ai.edge.litert:litert
+    implementation("com.google.ai.edge.litert:litert-ynnpack:2.5.0")
+    // only if you use litert-gpu
+    implementation("com.google.ai.edge.litert:litert-gpu:2.5.0") {
+        exclude group: "com.google.ai.edge.litert", module: "litert"
+    }
+}</code></pre>
   </div>
 
   <h2 id="entitlements">iOS entitlement for large models</h2>

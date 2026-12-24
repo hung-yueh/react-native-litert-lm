@@ -113,11 +113,19 @@ export function parseNativeStatus(
 }
 
 /**
- * The engine's account of a message that doesn't fit the context window
- * (LiteRT-LM 0.19+): "Max number of tokens reached, the context window is
- * full." or "Not enough space left in the context window for the input".
+ * The engine's accounts of a message that doesn't fit the context window:
+ * - LiteRT-LM 0.19+: "Max number of tokens reached, the context window is
+ *   full." and "Not enough space left in the context window for the input".
+ * - `RESOURCE_EXHAUSTED` since 0.21.0: "Input token ids are too long. …" for
+ *   a message longer than the whole context, "… exceeds available state
+ *   entries …" from the CPU and GPU executor, and "… exceeds max sequence
+ *   length …", "… exceeds max_num_tokens …" and "… exceeds (maximum
+ *   supported) NPU context size …" from the NPU's.
+ * 0.21.0 also tags all of these with a `ContextLimitReached` payload, but a
+ * streamed message on Android comes without it, so the texts are matched too.
  */
-const CONTEXT_FULL_MESSAGE = /context window/i;
+const CONTEXT_FULL_MESSAGE =
+  /ContextLimitReached|context window|input token ids are too long|exceeds (?:available state entries|max sequence length|max_num_tokens|(?:maximum supported )?NPU context size)/i;
 
 /**
  * Map a canonical status to the error code a caller can act on, per phase.

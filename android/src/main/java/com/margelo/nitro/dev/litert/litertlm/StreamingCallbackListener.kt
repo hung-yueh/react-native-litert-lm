@@ -50,13 +50,15 @@ internal class StreamingCallbackListener(
         // Thought text goes to JS only: it isn't part of the reply.
         val thought = thoughtText(message)
         if (thought.isNotEmpty()) onToken(thinkingMarker(thought), false)
-        // Text content plus any SDK-parsed tool calls (arriving on the final
-        // message), the latter wrapped in the marker protocol the JS event
-        // parser understands.
+        // Text content plus any SDK-parsed tool calls, the latter wrapped in
+        // the marker protocol the JS event parser understands.
         val chunk = message.contents.contents
             .filterIsInstance<Content.Text>()
             .joinToString("") { it.text } +
             serializeToolCallMarkers(message.toolCalls)
+        // LiteRT-LM 0.21 ends a stream with a message that has no content and
+        // only says how the turn ended. onDone() follows it.
+        if (chunk.isEmpty() && message.contents.contents.isEmpty() && thought.isEmpty()) return
 
         if (firstTokenTime == 0L && chunk.isNotEmpty()) {
             firstTokenTime = System.nanoTime()
