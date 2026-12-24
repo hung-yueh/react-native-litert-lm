@@ -1447,9 +1447,7 @@ internal fun serializeToolCallMarkers(
     toolCalls: List<com.google.ai.edge.litertlm.ToolCall>?,
 ): String =
     toolCalls.orEmpty().joinToString("") { call ->
-        val json = JSONObject()
-            .put("name", call.name)
-            .put("arguments", JSONObject(call.arguments))
+        val json = toolCallGson.toJson(mapOf("name" to call.name, "arguments" to call.arguments))
         "<tool_call>$json</tool_call>"
     }
 

@@ -3,11 +3,11 @@ package com.margelo.nitro.dev.litert.litertlm
 import android.util.Log
 import com.google.ai.edge.litertlm.Content
 import com.google.ai.edge.litertlm.Contents
+import com.google.gson.GsonBuilder
 import com.google.gson.JsonElement
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import com.google.gson.JsonPrimitive
-import org.json.JSONObject
 import com.google.ai.edge.litertlm.ToolCall as SdkToolCall
 
 /*
@@ -19,6 +19,13 @@ import com.google.ai.edge.litertlm.ToolCall as SdkToolCall
 private const val TAG = "LiteRTLM.Tools"
 private const val CALL_START = "<tool_call>"
 private const val CALL_END = "</tool_call>"
+
+/**
+ * Writes SDK-parsed tool calls. org.json can't: its JSONObject(Map) turns the
+ * SDK's numbers (Gson's LazilyParsedNumber) into null. Gson also escapes `<`,
+ * so an argument's `</tool_call>` doesn't end its marker early.
+ */
+internal val toolCallGson = GsonBuilder().serializeNulls().create()
 
 /** A 'tool' message answering the model's calls; each result's JSON passes through unchanged. */
 internal fun toolResultMessage(results: List<Pair<String, String>>): LiteRTMessage =
@@ -41,7 +48,7 @@ internal fun toolResultMessage(results: List<Pair<String, String>>): LiteRTMessa
 /** The arguments of SDK-parsed tool calls as Nitro [ToolCall]s (null when none). */
 internal fun List<SdkToolCall>?.toNitroToolCalls(): Array<ToolCall>? =
     this?.takeIf { it.isNotEmpty() }
-        ?.map { ToolCall(it.name, JSONObject(it.arguments).toString()) }
+        ?.map { ToolCall(it.name, toolCallGson.toJson(it.arguments)) }
         ?.toTypedArray()
 
 /**
