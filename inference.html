@@ -112,7 +112,7 @@ const reply = await llm.execute(
   </div>
   <p>
     A message that doesn't fit in what is left of the context rejects with
-    <code>CONTEXT_FULL</code>. Through LiteRT-LM 0.19.1 the engine then fails
+    <code>CONTEXT_FULL</code>. Through LiteRT-LM 0.20.1 the engine then failed
     every later message on that conversation at once
     (<code>Task failed with state: 7</code>), so after any message the engine
     fails, the conversation's next message first replays its answered turns
@@ -579,7 +579,7 @@ export function createStreamEventParser(
       <tbody>
         <tr><td><code>promptTokens</code></td><td><code>number</code></td><td>Estimate: the message's text length ÷ 4.</td><td>The engine's count for the message's prefill: with the chat template's tokens, and the system prompt or a replayed transcript if it prefilled them with this message. On Android, a reply with thinking reports the estimate here: the SDK shows only the engine's last prefill turn, which can be the reply taken in again without its thought.</td></tr>
         <tr><td><code>completionTokens</code></td><td><code>number</code></td><td>Estimate: the reply's text length ÷ 4.</td><td>The engine's count for the message's decode, which can include the end-of-turn token when the model stopped by itself.</td></tr>
-        <tr><td><code>totalTokens</code></td><td><code>number</code></td><td>The sum of the two estimates.</td><td><code>promptTokens + completionTokens</code>: what the message added to <code>getContextTokenCount()</code>, except around a reply with thinking. The engine takes the thought back out of the context, so that message grows it by less. LiteRT-LM 0.20 then takes the reply in again after the message completes. iOS waits for that before the message resolves, unless another stream on the same native object is in flight. On Android the count read when a streamed reply with thinking completes can leave it out, and the next message then grows the context by more than its <code>totalTokens</code>. A blocking message returns after the engine has taken the reply in again.</td></tr>
+        <tr><td><code>totalTokens</code></td><td><code>number</code></td><td>The sum of the two estimates.</td><td><code>promptTokens + completionTokens</code>: what the message added to <code>getContextTokenCount()</code>, except around a reply with thinking. The engine takes the thought back out of the context, so that message grows it by less. Since LiteRT-LM 0.20 it then takes the reply in again, which can finish after the message completes. iOS waits for that before the message resolves, unless another stream on the same native object is in flight. On Android the count read when a streamed reply with thinking completes can leave it out, and the next message then grows the context by more than its <code>totalTokens</code>. A blocking message returns after the engine has taken the reply in again.</td></tr>
         <tr><td><code>timeToFirstToken</code></td><td><code>number</code></td><td>A streamed message's own first token, in milliseconds, or <code>0</code> if no text reached the callback (say all of its budget went to thinking). <code>0</code> for a message sent without a callback.</td><td>The same for a streamed message. Without a callback, the engine's time for the message's prefill (the engine's own time to first token also counts the first decode step).</td></tr>
         <tr><td><code>totalTime</code></td><td><code>number</code></td><td colspan="2">Total generation time in milliseconds.</td></tr>
         <tr><td><code>tokensPerSecond</code></td><td><code>number</code></td><td>The estimated <code>completionTokens</code> over <code>totalTime</code>, which also covers the prefill.</td><td>The engine's decode rate for the message.</td></tr>
@@ -591,7 +591,7 @@ export function createStreamEventParser(
     text: a 331-character Japanese prompt of 218 tokens is estimated at 83, and
     its 128-token reply at 50. <code>getContextTokenCount()</code> is the
     engine's count with or without the flag, so knowing when the context fills
-    up doesn't need it (on Android with LiteRT-LM 0.20, see its note on a
+    up doesn't need it (on Android, see its note on a
     streamed reply with thinking).
   </p>
   <p>
@@ -632,7 +632,7 @@ export function createStreamEventParser(
     message it cancelled. The engine prefills the system prompt and tool
     schemas with the first message, so the count includes them from then on:
     right after <code>loadModel()</code> or a reset, it leaves them out.
-    On <span class="pill android">Android</span> with LiteRT-LM 0.20, the count
+    On <span class="pill android">Android</span>, since LiteRT-LM 0.20, the count
     after a streamed reply with thinking can leave out that reply, which the engine
     takes in again (without its thought) after the message completes: it lands
     with the next message. iOS waits for it before recording the count, unless
