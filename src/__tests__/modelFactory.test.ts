@@ -1,3 +1,4 @@
+import { toolResultPart } from '../core/tools';
 import { createLLM } from '../modelFactory';
 import {
   mockLiteRTLM,
@@ -280,5 +281,27 @@ describe('modelFactory Security & Proxy Unit Tests', () => {
     expect(mockLiteRTLM.execute).toHaveBeenCalledWith([
       { type: 'image' as const, path: '/path/to/image.jpg', imageBuffer: expect.any(ArrayBuffer) }
     ], undefined, undefined);
+  });
+
+  it('should decode the percent-encoding of a file:// URI', async () => {
+    await llm.execute([{ type: 'image', path: 'file:///photos/My%20caf%C3%A9.jpg' }]);
+    expect(mockLiteRTLM.execute).toHaveBeenLastCalledWith([{ type: 'image', path: '/photos/My café.jpg' }], undefined, undefined);
+  });
+
+  // A lone half of a surrogate pair aborts the process in the engine's JSON parser on Android
+  it.each([
+    ['whole emoji', '😀 ok', '😀 ok'],
+    ['an emoji cut in half', 'Paris 😀'.slice(0, 7), 'Paris \ufffd'],
+    ['two halves in a row', '\ud83d\ud83d', '\ufffd\ufffd'],
+    ['a lone second half', '\ude00!', '\ufffd!'],
+    ['a literal backslash-u', '\\ud83d', '\\ud83d'],
+  ])('should hand native well-formed JSON: %s', async (_name, sent, received) => {
+    await llm.execute([toolResultPart('search', { text: sent })]);
+    const part = (mockLiteRTLM.execute as jest.Mock).mock.lastCall![0][0];
+    expect(JSON.parse(part.responseJson)).toEqual({ text: received });
+
+    llm.resetConversation(JSON.stringify([{ role: 'user', content: sent }]));
+    const historyJson = (mockLiteRTLM.resetConversation as jest.Mock).mock.lastCall![0];
+    expect(JSON.parse(historyJson)).toEqual([{ role: 'user', content: received }]);
   });
 });

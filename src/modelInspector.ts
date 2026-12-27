@@ -3,6 +3,7 @@ import type { ModelInspector } from "./specs/ModelInspector.nitro";
 import { ModelRegistry } from "./modelRegistry";
 import { LiteRTLMError } from "./core/errors";
 import { toLiteRTLMError } from "./core/nativeError";
+import { toLocalPath } from "./core/modelPath";
 import {
   normalizeModelInfo,
   recommendBackend as recommendBackendFor,
@@ -69,7 +70,7 @@ export async function inspectModel(pathOrUrl: string): Promise<ModelInfo> {
 }
 
 function localPathFor(pathOrUrl: string): string {
-  const clean = pathOrUrl.startsWith("file://") ? pathOrUrl.slice(7) : pathOrUrl;
+  const clean = toLocalPath(pathOrUrl);
   if (/^https?:\/\//.test(clean)) {
     if (!ModelRegistry.isCached(clean)) {
       throw new LiteRTLMError(

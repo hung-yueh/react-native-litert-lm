@@ -95,6 +95,13 @@ describe('ModelRegistry Unit Tests', () => {
     ).rejects.toThrow('HTTP 404');
   });
 
+  it('resolveModel should keep the signature of a signed URL out of the error', async () => {
+    mockModelStore.downloadFile.mockRejectedValueOnce(new Error('HTTP 403'));
+    await expect(
+      ModelRegistry.resolveModel('https://example.com/model.bin?X-Signature=secret'),
+    ).rejects.toThrow('Failed to download https://example.com/model.bin: HTTP 403');
+  });
+
   it('resolveModel should reject URLs with no filename component', async () => {
     await expect(
       ModelRegistry.resolveModel('https://example.com/models/'),

@@ -144,6 +144,18 @@ describe('multi-conversation manager', () => {
     expect(convA.getHistory()).toEqual(historyA); // snapshot survives the switch
   });
 
+  it("llm.getHistory() stays the default conversation's while a handle holds the context", async () => {
+    const main = [{ role: 'user', content: 'main question' }];
+    const side = [{ role: 'user', content: 'side question' }];
+    const conv = llm.createConversation();
+    mockGetHistory.mockReturnValue(main);
+    await conv.execute([{ type: 'text', text: 'side question' }]);
+    mockGetHistory.mockReturnValue(side);
+
+    expect(conv.getHistory()).toEqual(side);
+    expect(llm.getHistory()).toEqual(main);
+  });
+
   it('release() hands the context back to the default conversation and rejects further use', async () => {
     const conv = llm.createConversation();
     await conv.execute([{ type: 'text', text: 'hi' }]);
@@ -189,6 +201,29 @@ describe('multi-conversation manager', () => {
     // Fresh manager state: the conversation re-activates with no seed.
     expect(mockLiteRTLM.resetConversation).toHaveBeenCalledWith(undefined, undefined, undefined, undefined);
   });
+
+  it.each(['loadModel', 'unload'] as const)(
+    "%s() ends the model's conversations when it starts: a release() meanwhile replays nothing",
+    async (replacing) => {
+      const conv = llm.createConversation();
+      mockGetHistory.mockReturnValue([{ role: 'user', content: 'My name is Ada.' }]);
+      await conv.execute([{ type: 'text', text: 'hi' }]);
+
+      let finish!: () => void;
+      const native = mockLiteRTLM[replacing] as jest.Mock;
+      native.mockImplementationOnce(() => new Promise<void>((resolve) => { finish = resolve; }));
+      const replaced =
+        replacing === 'loadModel' ? llm.loadModel('/m/next.litertlm', { backend: 'cpu' }) : llm.unload();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(native).toHaveBeenCalled();
+
+      mockLiteRTLM.resetConversation.mockClear();
+      await conv.release();
+      finish();
+      await replaced;
+      expect(mockLiteRTLM.resetConversation).not.toHaveBeenCalled();
+    },
+  );
 
   describe('native failures and manual resets', () => {
     const mockReset = mockLiteRTLM.resetConversation as jest.Mock;

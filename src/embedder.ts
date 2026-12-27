@@ -5,6 +5,7 @@ import { ModelRegistry, type ModelDownloadOptions } from "./modelRegistry";
 import { inspectModel, tryGetDeviceInfo } from "./modelInspector";
 import { LiteRTLMError, MemoryError } from "./core/errors";
 import { toLiteRTLMError, type NativePhase } from "./core/nativeError";
+import { toLocalPath } from "./core/modelPath";
 import { estimateMemory } from "./core/memoryEstimator";
 import { preflightEmbedder, type ModelInfo } from "./core/modelInfo";
 
@@ -54,9 +55,7 @@ async function typed<T>(phase: NativePhase, call: () => Promise<T>): Promise<T> 
 const toParts = (input: EmbeddingInput): MultimodalPart[] =>
   typeof input === "string"
     ? [{ type: "text", text: input }]
-    : input.map((part) =>
-        part.path?.startsWith("file://") ? { ...part, path: part.path.slice(7) } : part,
-      );
+    : input.map((part) => ({ ...part, path: part.path && toLocalPath(part.path) }));
 
 /**
  * Create an on-device embedding model (LiteRT-LM EmbeddingEngine) — for

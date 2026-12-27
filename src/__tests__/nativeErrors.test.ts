@@ -144,6 +144,11 @@ describe("toLiteRTLMError", () => {
     expect(e.code).toBe("INVALID_CONFIG");
   });
 
+  it("goes by the phase in the tag: a reset that failed on iOS is reported by the next message", () => {
+    const err = toLiteRTLMError(new Error("[LiteRTLM:load:INVALID_ARGUMENT] Bad system prompt"), "execute");
+    expect(err.code).toBe("INVALID_CONFIG");
+  });
+
   it("passes typed errors through unchanged", () => {
     const typed = new LiteRTLMError("MODEL_NOT_FOUND", "nope");
     expect(toLiteRTLMError(typed, "load")).toBe(typed);

@@ -1,6 +1,6 @@
 import { NitroModules } from "react-native-nitro-modules";
 import type { ModelStore, ModelFile } from "./specs/LiteRTLM.nitro";
-import { resolveModelFileName } from "./core/modelPath";
+import { resolveModelFileName, toLocalPath } from "./core/modelPath";
 import { LiteRTLMError } from "./core/errors";
 import { cleanNativeMessage } from "./core/nativeError";
 
@@ -138,7 +138,7 @@ export const ModelRegistry = {
    * @returns Promise resolving to the absolute local path of the model
    */
   async resolveModel(pathOrUrl: string, options?: ModelDownloadOptions): Promise<string> {
-    const cleanPath = pathOrUrl.startsWith("file://") ? pathOrUrl.substring(7) : pathOrUrl;
+    const cleanPath = toLocalPath(pathOrUrl);
     if (cleanPath.startsWith("http://") || cleanPath.startsWith("https://")) {
       if (cleanPath.startsWith("http://")) {
         throw new LiteRTLMError(
@@ -203,7 +203,8 @@ export const ModelRegistry = {
           });
         } catch (e) {
           const message = cleanNativeMessage(e instanceof Error ? e.message : String(e));
-          throw new LiteRTLMError("DOWNLOAD_FAILED", `Failed to download ${cleanPath}: ${message}`, {
+          // Without the query: a signed URL's is a credential
+          throw new LiteRTLMError("DOWNLOAD_FAILED", `Failed to download ${urlWithoutQuery}: ${message}`, {
             cause: e,
           });
         } finally {

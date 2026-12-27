@@ -40,6 +40,7 @@ import {
   type ModelInfo,
 } from "./core/modelInfo";
 import { warnDeprecated } from "./core/deprecations";
+import { toLocalPath } from "./core/modelPath";
 import { inspectModel, tryGetDeviceInfo } from "./modelInspector";
 import {
   createStreamEventParser,
@@ -184,6 +185,18 @@ export interface CreateLLMOptions {
 }
 
 /**
+ * `json` with every lone surrogate replaced, such as the half emoji that
+ * `text.slice(0, 100)` can leave. `JSON.stringify()` keeps one as an escape,
+ * which aborts the app in the engine's JSON parser on Android and makes the
+ * JSON unreadable on iOS.
+ */
+const wellFormedJson = (json: string): string =>
+  json.replace(
+    /\\\\|\\ud[89ab][0-9a-f]{2}\\ud[c-f][0-9a-f]{2}|\\ud[89a-f][0-9a-f]{2}/gi,
+    (match) => (match.length === 6 ? "\\ufffd" : match),
+  );
+
+/**
  * Creates a new LiteRT-LM inference engine instance with memory controls:
  * automatic pre-flight estimation in `loadModel` (rejects with `MemoryError`
  * when the model likely doesn't fit), context/KV forecasting, budget
@@ -293,13 +306,6 @@ export function createLLM(options?: CreateLLMOptions): LiteRTLMInstance {
     });
   };
 
-  const forgetLoadedModel = () => {
-    loadedModelPath = undefined;
-    loadedModelFileSize = -1;
-    loadedConfig = undefined;
-    loadedModelInfo = null;
-  };
-
   const augmentedLoadModel = async (
     pathOrUrl: string,
     config?: LLMConfig,
@@ -384,11 +390,8 @@ export function createLLM(options?: CreateLLMOptions): LiteRTLMInstance {
       }
     };
     assertLatest();
-    // Replacing the engine cancels the message generating (native does that)
-    // and the messages waiting behind it (the queue does). Native frees the
-    // loaded model first, so it is gone even if this load fails.
-    engineEpoch++;
-    forgetLoadedModel();
+    // Native frees the loaded model first, so it is gone even if this load fails
+    dropEngine();
     await native.loadModel(modelPath, effectiveConfig).catch((e: unknown) => {
       throw toTypedError(e, "load", { modelPath, config: sizingConfig(info, effectiveConfig) });
     });
@@ -399,7 +402,9 @@ export function createLLM(options?: CreateLLMOptions): LiteRTLMInstance {
     loadedModelFileSize = fileSize;
     loadedConfig = effectiveConfig;
     loadedModelInfo = info;
-    resetConversationManagerState();
+    // The new engine starts with the default conversation, unless a handle's
+    // message sent during the load has already switched to its own
+    activeConversationId ??= null;
 
     if (tracker) {
       tracker.reset();
@@ -427,12 +432,11 @@ export function createLLM(options?: CreateLLMOptions): LiteRTLMInstance {
     onToken?: TokenCallback,
     options?: ExecuteOptions,
   ): Promise<string> => {
-    const processedParts = parts.map((part) => {
-      if (part.path?.startsWith("file://")) {
-        return { ...part, path: part.path.substring(7) };
-      }
-      return part;
-    });
+    const processedParts = parts.map((part) => ({
+      ...part,
+      path: part.path && toLocalPath(part.path),
+      responseJson: part.responseJson && wellFormedJson(part.responseJson),
+    }));
 
     const rethrow = (e: unknown): never => {
       throw toTypedError(e, "execute");
@@ -514,8 +518,9 @@ export function createLLM(options?: CreateLLMOptions): LiteRTLMInstance {
   let conversationSeq = 0;
   /**
    * The conversation whose transcript the native context holds; `undefined`
-   * while native resets, and after a reset that failed. Then none does: the
-   * next switch replays a saved transcript and saves nothing native left.
+   * while native resets or loads a model, and after either failed. Then none
+   * does: the next switch replays a saved transcript and saves nothing native
+   * left.
    */
   let activeConversationId: string | null | undefined = null;
   const savedTranscripts = new Map<string | null, Message[]>();
@@ -573,6 +578,10 @@ export function createLLM(options?: CreateLLMOptions): LiteRTLMInstance {
     }
     activeConversationId = id;
   };
+
+  /** Conversation `id`'s transcript: native's while it holds the context, else the saved one. */
+  const historyOf = (id: string | null): Message[] =>
+    activeConversationId === id ? native.getHistory() : (savedTranscripts.get(id) ?? []);
 
   /**
    * `turns` up to the model's last reply: without the user or tool turns of
@@ -707,9 +716,7 @@ export function createLLM(options?: CreateLLMOptions): LiteRTLMInstance {
         withConversation(id, options, () => runExecuteWithEvents(parts, onEvent, options_), guard),
       getHistory: () => {
         guard();
-        return activeConversationId === id
-          ? native.getHistory()
-          : (savedTranscripts.get(id) ?? []);
+        return historyOf(id);
       },
       release: () =>
         enqueue(async () => {
@@ -717,9 +724,8 @@ export function createLLM(options?: CreateLLMOptions): LiteRTLMInstance {
           released = true;
           try {
             // If this conversation holds the native context, hand it back to
-            // the default conversation (replaying its transcript, if any). A
-            // closed instance has no context to hand back.
-            if (activeConversationId === id && !closed) switchTo(null);
+            // the default conversation (replaying its transcript, if any)
+            if (activeConversationId === id) switchTo(null);
           } catch {
             // Native couldn't (no model loaded, or an unload under way): no
             // conversation holds the context now, and the next message
@@ -731,9 +737,19 @@ export function createLLM(options?: CreateLLMOptions): LiteRTLMInstance {
     };
   };
 
-  const resetConversationManagerState = () => {
+  /**
+   * The engine is being replaced or freed. Its messages are cancelled: native
+   * cancels the one generating, and the moved epoch those waiting behind it.
+   * Its model's facts and conversations go with it.
+   */
+  const dropEngine = () => {
+    engineEpoch++;
+    loadedModelPath = undefined;
+    loadedModelFileSize = -1;
+    loadedConfig = undefined;
+    loadedModelInfo = null;
     savedTranscripts.clear();
-    activeConversationId = null;
+    activeConversationId = undefined;
     defaultConversationOptions = undefined;
   };
 
@@ -741,16 +757,14 @@ export function createLLM(options?: CreateLLMOptions): LiteRTLMInstance {
   // through the queue: they must reach the message that is generating.
   const unloadWrapped = async (): Promise<void> => {
     lifecycle++;
-    engineEpoch++;
-    forgetLoadedModel();
+    dropEngine();
     await native.unload();
-    resetConversationManagerState();
     recordMemorySnapshot();
   };
 
   const closeWrapped = (): void => {
     lifecycle++;
-    engineEpoch++;
+    dropEngine();
     closed = true;
     native.close();
   };
@@ -795,6 +809,9 @@ export function createLLM(options?: CreateLLMOptions): LiteRTLMInstance {
       if (prop === "createConversation") {
         return createConversation;
       }
+      if (prop === "getHistory") {
+        return () => historyOf(null);
+      }
       if (prop === "execute") {
         return (
           parts: MultimodalPart[],
@@ -831,7 +848,12 @@ export function createLLM(options?: CreateLLMOptions): LiteRTLMInstance {
           activeConversationId = undefined;
           let result: void;
           try {
-            result = target.resetConversation(historyJson, systemPrompt, undefined, supported);
+            result = target.resetConversation(
+              historyJson && wellFormedJson(historyJson),
+              systemPrompt,
+              undefined,
+              supported,
+            );
           } catch (e) {
             throw toLiteRTLMError(e, "load");
           }

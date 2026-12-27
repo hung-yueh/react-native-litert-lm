@@ -203,17 +203,20 @@ function messageOf(e: unknown): string {
 
 /**
  * Convert anything a native call rejected with into a {@link LiteRTLMError}.
- * Already-typed errors pass through unchanged; untagged errors get the
- * phase's default code so every failure out of the public API is typed. The
- * original error is kept as `cause`.
+ * Already-typed errors pass through unchanged; untagged errors get the default
+ * code of `phase`, the operation that was called, so every failure out of the
+ * public API is typed. The original error is kept as `cause`.
  */
 export function toLiteRTLMError(e: unknown, phase: NativePhase): LiteRTLMError {
   if (e instanceof LiteRTLMError) return e;
   const raw = messageOf(e);
   const parsed = parseNativeStatus(raw);
   if (parsed) {
-    const code = parsed.code ?? errorCodeForStatus(parsed.status.name, phase, parsed.status.message);
-    const error = new LiteRTLMError(code, parsed.status.message || raw, {
+    // The tag names what failed: on iOS a message also reports the failure of
+    // the reset before it
+    const { name, phase: failed, message } = parsed.status;
+    const code = parsed.code ?? errorCodeForStatus(name, failed, message);
+    const error = new LiteRTLMError(code, message || raw, {
       nativeStatus: parsed.status,
       cause: e,
     });
