@@ -141,7 +141,7 @@ class HybridModelStore : HybridModelStoreSpec() {
         onProgress: (progress: Double) -> Unit
     ): Promise<String> {
         return Promise.parallel {
-            Log.i(tag, "downloadFile: $url -> $fileName")
+            Log.i(tag, "downloadFile: ${withoutQuery(url)} -> $fileName")
             sanitizeFileName(fileName)
 
             if (!url.startsWith("https://", ignoreCase = true)) {

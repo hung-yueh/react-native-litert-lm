@@ -66,6 +66,11 @@ extension HybridLiteRTLM {
 
         // Preprocess all JSI-bound data on the caller thread synchronously
         var preprocessed: [PreprocessedPart] = []
+        func refuseEmpty(_ label: String) -> Promise<String> {
+            promise.reject(withError: LiteRTLMNativeError(
+                .execute, status: "INVALID_ARGUMENT", code: "INVALID_INPUT", "\(label) part needs a path or a buffer"))
+            return promise
+        }
         for part in parts {
             switch part.type {
             case .text:
@@ -77,6 +82,8 @@ extension HybridLiteRTLM {
                 } else if let buf = part.imageBuffer {
                     let data = buf.toData(copyIfNeeded: true)
                     preprocessed.append(PreprocessedPart(kind: .imageData(data), label: "[Image]"))
+                } else {
+                    return refuseEmpty("Image")
                 }
             case .audio:
                 if let path = part.path {
@@ -84,6 +91,8 @@ extension HybridLiteRTLM {
                 } else if let buf = part.audioBuffer {
                     let data = buf.toData(copyIfNeeded: true)
                     preprocessed.append(PreprocessedPart(kind: .audioData(data), label: "[Audio]"))
+                } else {
+                    return refuseEmpty("Audio")
                 }
             case .toolresult:
                 preprocessed.append(PreprocessedPart(

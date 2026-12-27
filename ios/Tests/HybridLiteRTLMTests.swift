@@ -114,6 +114,18 @@ class HybridLiteRTLMTests: XCTestCase {
         }
     }
 
+    func testAMediaPartWithNeitherPathNorBufferIsRefused() async throws {
+        for type in [PartType.image, .audio] {
+            let part = MultimodalPart(type: type, text: nil, path: nil, imageBuffer: nil, audioBuffer: nil, name: nil, responseJson: nil)
+            do {
+                _ = try await bridge.execute(parts: [part], onToken: nil, options: nil).await()
+                XCTFail("Should have been refused")
+            } catch {
+                assertNativeError(error, phase: .execute, status: "INVALID_ARGUMENT", code: "INVALID_INPUT")
+            }
+        }
+    }
+
     func testInitialStats() {
         XCTAssertNoThrow(try bridge.getStats())
         if let stats = try? bridge.getStats() {

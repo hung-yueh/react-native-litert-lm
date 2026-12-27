@@ -70,6 +70,7 @@ class HybridLiteRTLM : HybridLiteRTLMSpec() {
     companion object {
         private const val TAG = "HybridLiteRTLM"
         private val initLock = Any()
+        private val MEDIA = setOf(PartType.IMAGE, PartType.AUDIO)
 
         /** getStats() with no message completed in the live conversation. */
         private val NO_STATS = GenerationStats(
@@ -1096,6 +1097,12 @@ class HybridLiteRTLM : HybridLiteRTLMSpec() {
                     )
                 }
             }
+            preprocessed.firstOrNull { it.type in MEDIA && it.path == null && it.bytes == null }?.let { part ->
+                val label = if (part.type == PartType.IMAGE) "Image" else "Audio"
+                throw LiteRTLMNativeException(
+                    "execute", "INVALID_ARGUMENT", "INVALID_INPUT", "$label part needs a path or a buffer",
+                )
+            }
             val conv = target ?: throw notLoaded()
             preprocessed.firstOrNull { (it.type == PartType.IMAGE && !hasVisionEncoder) || (it.type == PartType.AUDIO && !hasAudioEncoder) }
                 ?.let { part ->
@@ -1113,7 +1120,13 @@ class HybridLiteRTLM : HybridLiteRTLMSpec() {
                 )
             }
 
-            val tempFiles = mutableListOf<java.io.File>()
+            val tempFiles = mutableListOf<File>()
+            fun tempFile(bytes: ByteArray, extension: String): String {
+                val file = File(LiteRTLMInitProvider.applicationContext!!.cacheDir, "litert_buf_${java.util.UUID.randomUUID()}.$extension")
+                tempFiles.add(file)
+                file.writeBytes(bytes)
+                return file.absolutePath
+            }
 
             try {
                 val contents = mutableListOf<Content>()
@@ -1126,46 +1139,18 @@ class HybridLiteRTLM : HybridLiteRTLMSpec() {
                             userTextRepresentation += "$it "
                         }
                         PartType.IMAGE -> {
-                            val imagePath = when {
-                                part.path != null -> part.path
-                                part.bytes != null -> {
-                                    val tmp = java.io.File(
-                                        LiteRTLMInitProvider.applicationContext!!.cacheDir,
-                                        "litert_buf_${java.util.UUID.randomUUID()}.jpg"
-                                    )
-                                    tmp.writeBytes(part.bytes)
-                                    tempFiles.add(tmp)
-                                    tmp.absolutePath
-                                }
-                                else -> null
-                            }
-                            if (imagePath != null) {
-                                requireMediaFile(imagePath, "Image")
-                                val processedPath = resizeImageIfNeeded(imagePath)
-                                if (processedPath != imagePath) tempFiles.add(java.io.File(processedPath))
-                                contents.add(Content.ImageFile(processedPath))
-                                userTextRepresentation += "[Image] "
-                            }
+                            val imagePath = part.path ?: tempFile(part.bytes!!, "jpg")
+                            requireMediaFile(imagePath, "Image")
+                            val processedPath = resizeImageIfNeeded(imagePath)
+                            if (processedPath != imagePath) tempFiles.add(File(processedPath))
+                            contents.add(Content.ImageFile(processedPath))
+                            userTextRepresentation += "[Image] "
                         }
                         PartType.AUDIO -> {
-                            val audioPath = when {
-                                part.path != null -> part.path
-                                part.bytes != null -> {
-                                    val tmp = java.io.File(
-                                        LiteRTLMInitProvider.applicationContext!!.cacheDir,
-                                        "litert_buf_${java.util.UUID.randomUUID()}.wav"
-                                    )
-                                    tmp.writeBytes(part.bytes)
-                                    tempFiles.add(tmp)
-                                    tmp.absolutePath
-                                }
-                                else -> null
-                            }
-                            if (audioPath != null) {
-                                requireMediaFile(audioPath, "Audio")
-                                contents.add(Content.AudioFile(audioPath))
-                                userTextRepresentation += "[Audio] "
-                            }
+                            val audioPath = part.path ?: tempFile(part.bytes!!, "wav")
+                            requireMediaFile(audioPath, "Audio")
+                            contents.add(Content.AudioFile(audioPath))
+                            userTextRepresentation += "[Audio] "
                         }
                         PartType.TOOLRESULT -> Unit // sent as a 'tool' message below
                     }

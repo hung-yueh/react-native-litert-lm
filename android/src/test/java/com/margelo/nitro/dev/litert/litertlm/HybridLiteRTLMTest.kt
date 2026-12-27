@@ -95,6 +95,19 @@ class HybridLiteRTLMTest {
     }
 
     @Test
+    fun testAMediaPartWithNeitherPathNorBufferIsRefused() {
+        for ((type, label) in listOf(PartType.IMAGE to "Image", PartType.AUDIO to "Audio")) {
+            val part = MultimodalPart(type, text = null, path = null, imageBuffer = null, audioBuffer = null, name = null, responseJson = null)
+            val promise = bridge.execute(arrayOf(MultimodalPartFactories.textPart("What is this?"), part), null, null)
+            while (!promise.isCompleted) { Thread.sleep(1) }
+            assertEquals(
+                "[LiteRTLM:execute:INVALID_ARGUMENT:INVALID_INPUT] $label part needs a path or a buffer",
+                promise.error?.message,
+            )
+        }
+    }
+
+    @Test
     fun testAndroidInitialStats() {
         val stats = bridge.getStats()
         assertNotNull(stats)
