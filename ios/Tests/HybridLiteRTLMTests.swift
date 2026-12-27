@@ -618,6 +618,40 @@ class HybridLiteRTLMTests: XCTestCase {
         XCTAssertEqual(bridge.countTokensOnQueue("hello", wait: .seconds(5)), -1)
     }
 
+    /// Run `chunks` through the streaming pipeline: what the callback gets, and the resolved reply.
+    private func stream(_ chunks: [String]) async throws -> (streamed: [String], reply: String) {
+        var streamed: [String] = []
+        let promise = Promise<String>()
+        let ctx = ExecuteStreamContext(
+            // No epoch is negative: the turn is recorded nowhere, and the fake conversation is never used
+            inputTurns: [], epoch: -1, conversation: OpaquePointer(bitPattern: 1)!, engineMark: nil,
+            startTime: Date(), onToken: { token, done in if !done { streamed.append(token) } },
+            promise: promise, parent: bridge, cleanup: {})
+        bridge.streamStarted()
+        for chunk in chunks { chunk.withCString { bridge.emitExecuteStreamChunk(ctx: ctx, chunk: $0) } }
+        bridge.finalizeExecuteStream(ctx: ctx, streamPtr: Unmanaged.passRetained(ctx).toOpaque())
+        let reply = try await promise.await()
+        return (streamed, reply)
+    }
+
+    func testStreamKeepsMarksThatJoinTheCharacterBeforeThem() async throws {
+        // Tokens split Hindi, Thai, emoji and accents between a character and its marks
+        for text in ["नमस्ते दुनिया", "ภาษาไทยที่", "👩‍👩‍👧 👍🏽 ❤️", "e\u{301}te\u{301}", "a\r\nb"] {
+            let result = try await stream(text.unicodeScalars.map { String($0) })
+            XCTAssertEqual(Array(result.streamed.joined().unicodeScalars), Array(text.unicodeScalars), text)
+            XCTAssertEqual(Array(result.reply.unicodeScalars), Array(text.unicodeScalars), text)
+        }
+    }
+
+    func testStreamHoldsBackOnlyWhatMayBeAControlToken() async throws {
+        let marker = try await stream(["\n Hi <", "end_of", "_turn>"])
+        XCTAssertEqual(marker.streamed, ["Hi "])
+        XCTAssertEqual(marker.reply, "Hi")
+        let comparison = try await stream(["a <", " b <", "e"])
+        XCTAssertEqual(comparison.streamed, ["a ", "< b ", "<e"])
+        XCTAssertEqual(comparison.reply, "a < b <e")
+    }
+
     func testThoughtTextStaysOutOfTheReplyAndStreamsInItsMarkers() {
         // A thinking chunk as LiteRT-LM 0.19.1 streams it (Gemma 4 E2B)
         let chunk = #"{"role":"assistant","channels":{"thought":"Two plus two"},"reasoning_content":"Two plus two"}"#

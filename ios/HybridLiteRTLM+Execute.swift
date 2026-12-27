@@ -173,7 +173,6 @@ extension HybridLiteRTLM {
                 self.runExecuteStreaming(
                     conversation: conversation,
                     msgJson: msgJson,
-                    userLabel: userLabel,
                     inputTurns: inputTurns,
                     epoch: epoch,
                     onToken: onToken,
@@ -185,7 +184,6 @@ extension HybridLiteRTLM {
                 self.runExecuteBlocking(
                     conversation: conversation,
                     msgJson: msgJson,
-                    userLabel: userLabel,
                     inputTurns: inputTurns,
                     epoch: epoch,
                     promise: promise,
@@ -456,7 +454,6 @@ extension HybridLiteRTLM {
     private func runExecuteBlocking(
         conversation: OpaquePointer,
         msgJson: String,
-        userLabel: String,
         inputTurns: [Message],
         epoch: Int,
         promise: Promise<String>,

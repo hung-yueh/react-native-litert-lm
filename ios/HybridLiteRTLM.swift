@@ -1110,18 +1110,11 @@ public class HybridLiteRTLM: HybridLiteRTLMSpec_base, HybridLiteRTLMSpec_protoco
         return result
     }
     
-    func safeEmitLength(_ text: String) -> Int {
-        let chars = Array(text)
-        guard let lastAngleIdx = chars.lastIndex(of: "<") else {
-            return chars.count
-        }
-        let suffix = String(chars[lastAngleIdx...])
-        for tok in kControlTokens {
-            if tok.hasPrefix(suffix) && suffix.count < tok.count {
-                return lastAngleIdx
-            }
-        }
-        return chars.count
+    /// Where `text` ends in what may be the start of a control token ("<end_of").
+    func incompleteControlToken(in text: String) -> String.Index? {
+        guard let start = text.lastIndex(of: "<") else { return nil }
+        let tail = text[start...]
+        return kControlTokens.contains { $0.count > tail.count && $0.hasPrefix(tail) } ? start : nil
     }
     
     /// The thought text of a streamed chunk: LiteRT-LM 0.19 parses a bundle's

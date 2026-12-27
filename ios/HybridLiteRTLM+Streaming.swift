@@ -10,7 +10,6 @@ import NitroModules
 import CLiteRTLM
 
 class ExecuteStreamContext {
-    let userLabel: String
     let inputTurns: [Message]
     /// The conversation this turn belongs to (see Snapshot.epoch).
     let epoch: Int
@@ -23,9 +22,10 @@ class ExecuteStreamContext {
     let promise: Promise<String>
     let parent: HybridLiteRTLM
     let cleanup: () -> Void
-    var rawResponse: String = ""
-    var fullResponse: String = ""
-    var lastEmittedLength: Int = 0
+    /// The reply text sent to the callback so far.
+    var reply = ""
+    /// Reply text not sent yet: it may be the start of a control token.
+    var pending = ""
     /// When the first token reached the callback.
     var firstTokenTime: Date?
     /// A chunk accessor that failed (C API 1.0 accessors return a status).
@@ -33,7 +33,6 @@ class ExecuteStreamContext {
     var readFailure: LiteRTLMNativeError?
 
     init(
-        userLabel: String,
         inputTurns: [Message],
         epoch: Int,
         conversation: OpaquePointer,
@@ -44,7 +43,6 @@ class ExecuteStreamContext {
         parent: HybridLiteRTLM,
         cleanup: @escaping () -> Void
     ) {
-        self.userLabel = userLabel
         self.inputTurns = inputTurns
         self.epoch = epoch
         self.conversation = conversation
@@ -62,7 +60,6 @@ extension HybridLiteRTLM {
     func runExecuteStreaming(
         conversation: OpaquePointer,
         msgJson: String,
-        userLabel: String,
         inputTurns: [Message],
         epoch: Int,
         onToken: @escaping (_ token: String, _ done: Bool) -> Void,
@@ -88,7 +85,7 @@ extension HybridLiteRTLM {
         if exactStats { awaitEngineRefill(conversation) }
         let mark = exactStats ? Self.engineTurnMark(conversation) : nil
         let ctx = ExecuteStreamContext(
-            userLabel: userLabel, inputTurns: inputTurns, epoch: epoch,
+            inputTurns: inputTurns, epoch: epoch,
             conversation: conversation, engineMark: mark, startTime: Date(),
             onToken: onToken, promise: promise, parent: self,
             cleanup: fullCleanup
@@ -191,19 +188,8 @@ extension HybridLiteRTLM {
     }
 
     func finalizeExecuteStream(ctx: ExecuteStreamContext, streamPtr: UnsafeMutableRawPointer) {
-        let cleaned = stripControlTokens(ctx.rawResponse)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        var finalText = cleaned
-        if !ctx.userLabel.isEmpty && finalText.hasPrefix(ctx.userLabel) {
-            finalText = String(finalText.dropFirst(ctx.userLabel.count))
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-        }
-        if finalText.count > ctx.lastEmittedLength {
-            let si = finalText.index(finalText.startIndex, offsetBy: ctx.lastEmittedLength)
-            if ctx.firstTokenTime == nil { ctx.firstTokenTime = Date() }
-            ctx.onToken(String(finalText[si...]), false)
-        }
-        ctx.fullResponse = finalText
+        sendReplyText(ctx.pending, ctx)
+        let reply = ctx.reply.trimmingCharacters(in: .whitespacesAndNewlines)
 
         let endTime = Date()
         // The last callback ends the stream. The engine can still have a refill pending.
@@ -219,7 +205,7 @@ extension HybridLiteRTLM {
             self.commitExecuteTurn(
                 epoch: ctx.epoch,
                 inputTurns: ctx.inputTurns,
-                modelResponse: ctx.fullResponse,
+                modelResponse: reply,
                 startTime: ctx.startTime,
                 endTime: endTime,
                 // No text reached the callback (all of the budget went to
@@ -230,7 +216,7 @@ extension HybridLiteRTLM {
             )
             ctx.onToken("", true)
             ctx.cleanup()
-            ctx.promise.resolve(withResult: ctx.fullResponse)
+            ctx.promise.resolve(withResult: reply)
             Unmanaged<ExecuteStreamContext>.fromOpaque(streamPtr).release()
         }
     }
@@ -243,22 +229,21 @@ extension HybridLiteRTLM {
             let thought = extractThoughtFromResponse(token)
             if !thought.isEmpty { ctx.onToken(Self.thinkingMarker(thought), false) }
         }
-        let raw = isMessage ? extractTextFromResponse(token) : token
-        ctx.rawResponse += raw
-        let cleaned = stripControlTokens(ctx.rawResponse)
-            .trimmingLeadingCharacters(in: .whitespacesAndNewlines)
-        var processed = cleaned
-        if !ctx.userLabel.isEmpty && processed.hasPrefix(ctx.userLabel) {
-            processed = String(processed.dropFirst(ctx.userLabel.count))
-                .trimmingLeadingCharacters(in: .whitespacesAndNewlines)
-        }
-        let safe = safeEmitLength(processed)
-        if safe > ctx.lastEmittedLength {
-            let chars = Array(processed)
-            if ctx.firstTokenTime == nil { ctx.firstTokenTime = Date() }
-            ctx.onToken(String(chars[ctx.lastEmittedLength..<safe]), false)
-            ctx.lastEmittedLength = safe
-        }
+        ctx.pending += isMessage ? extractTextFromResponse(token) : token
+        let end = incompleteControlToken(in: ctx.pending) ?? ctx.pending.endIndex
+        sendReplyText(String(ctx.pending[..<end]), ctx)
+        ctx.pending = String(ctx.pending[end...])
+    }
+
+    /// Send the next piece of the reply, without control tokens or the
+    /// whitespace a reply starts with.
+    private func sendReplyText(_ piece: String, _ ctx: ExecuteStreamContext) {
+        var text = stripControlTokens(piece)
+        if ctx.reply.isEmpty { text = text.trimmingLeadingCharacters(in: .whitespacesAndNewlines) }
+        guard !text.isEmpty else { return }
+        if ctx.firstTokenTime == nil { ctx.firstTokenTime = Date() }
+        ctx.reply += text
+        ctx.onToken(text, false)
     }
 }
 
