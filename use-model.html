@@ -163,7 +163,7 @@ function Chat() {
   </div>
   <div class="note">
     <span class="note-label">Note</span>
-    <p>A config-parity contract test enforces that every <code>LLMConfig</code> key is forwarded to the native load or explicitly excluded — new config fields cannot silently go missing from the hook.</p>
+    <p>The config is compared by its contents, so you can pass it inline: the model loads again only when a setting changes.</p>
   </div>
 
   <h2 id="usemodelresult">UseModelResult</h2>
