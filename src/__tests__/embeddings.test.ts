@@ -272,6 +272,29 @@ describe("createEmbedder", () => {
     await expect(embedder.loadModel("/m/egemma.litertlm")).rejects.toMatchObject({ code: "MODEL_NOT_LOADED" });
   });
 
+  it("lets the latest loadModel() win over an older one that is still downloading", async () => {
+    let finish!: (path: string) => void;
+    mockModelStore.downloadFile.mockImplementationOnce(
+      () => new Promise<string>((resolve) => { finish = resolve; }),
+    );
+    const embedder = createEmbedder();
+    const older = embedder.loadModel("https://example.com/older.litertlm");
+    await embedder.loadModel("/m/newer.litertlm");
+    finish("/mock/path/older.litertlm");
+
+    await expect(older).rejects.toMatchObject({ code: "MODEL_NOT_LOADED" });
+    expect(mockEmbedder.loadModel.mock.calls.map(([path]) => path)).toEqual(["/m/newer.litertlm"]);
+    expect(embedder.getModelInfo()?.path).toBe("/m/newer.litertlm");
+  });
+
+  it("forgets the previous model when the load that replaces it fails", async () => {
+    const embedder = createEmbedder();
+    await embedder.loadModel("/m/first.litertlm");
+    mockEmbedder.loadModel.mockRejectedValueOnce(new Error("[LiteRTLM:load:INTERNAL] no engine"));
+    await expect(embedder.loadModel("/m/second.litertlm")).rejects.toBeInstanceOf(LiteRTLMError);
+    expect(embedder.getModelInfo()).toBeNull();
+  });
+
   it("passes through readiness, memory and close", () => {
     const embedder = createEmbedder();
     expect(embedder.isReady()).toBe(true);
@@ -328,6 +351,21 @@ describe("useEmbedder", () => {
       "ef".repeat(32),
       expect.any(Function),
     );
+  });
+
+  it("is ready without an error after Strict Mode mounts it twice", async () => {
+    const result = { current: null as unknown as ReturnType<typeof useEmbedder> };
+    const Probe = () => {
+      result.current = useEmbedder("/m/egemma.litertlm");
+      return null;
+    };
+    await TestRenderer.act(async () => {
+      TestRenderer.create(React.createElement(React.StrictMode, null, React.createElement(Probe)));
+    });
+    await TestRenderer.act(async () => {
+      await new Promise((r) => setTimeout(r, 0));
+    });
+    expect(result.current).toMatchObject({ isReady: true, error: null, errorCode: null });
   });
 
   it("reports a typed load failure", async () => {

@@ -52,8 +52,8 @@ export interface UseModelResult {
   generate: (prompt: string) => Promise<string>;
   reset: () => void;
   /**
-   * Delete the model file. If no fileName is provided, derives it from
-   * the URL/path passed to useModel.
+   * Delete a model file. Without a fileName, the hook's own: derived from the
+   * URL/path passed to useModel, and unloaded first.
    */
   deleteModel: (fileName?: string) => Promise<void>;
   load: () => Promise<void>;
@@ -226,6 +226,10 @@ export function useModel(
     }
   }, []);
 
+  // Moved by each load, by deleteModel() and when the instance closes: a load
+  // that finds it moved was overtaken, and its outcome is not this hook's any more
+  const latestLoad = useRef(0);
+
   // Initialize the model instance
   useEffect(() => {
     modelRef.current = createLLM({
@@ -240,6 +244,7 @@ export function useModel(
 
     // Cleanup on unmount
     return () => {
+      latestLoad.current += 1;
       try {
         modelRef.current?.close();
       } catch (e) {
@@ -249,6 +254,8 @@ export function useModel(
   }, [enableMemoryTracking, maxMemorySnapshots]);
 
   const load = useCallback(async () => {
+    const thisLoad = ++latestLoad.current;
+    const overtaken = () => latestLoad.current !== thisLoad;
     setIsReady(false);
     setError(null);
     setErrorCode(null);
@@ -262,9 +269,10 @@ export function useModel(
         await modelRef.current.loadModel(pathOrUrl, nativeConfig, {
           sha256,
           onProgress: (progress) => {
-            setDownloadProgress(progress);
+            if (!overtaken()) setDownloadProgress(progress);
           },
         });
+        if (overtaken()) return;
         // Surface bundle + memory intel and subscribe to OS pressure warnings
         setModelInfo(modelRef.current.getModelInfo());
         setMemoryWarning(null);
@@ -280,17 +288,19 @@ export function useModel(
         setIsReady(true);
       }
     } catch (e: any) {
+      if (overtaken()) return;
       setError(e.message || "Failed to load model");
       setErrorCode(e instanceof LiteRTLMError ? e.code : null);
       console.error(e);
     }
   }, [pathOrUrl, nativeConfig, sha256]);
 
+  // The tracking options replace the instance (above), so they load again too
   useEffect(() => {
     if (autoLoad) {
       load();
     }
-  }, [autoLoad, load]);
+  }, [autoLoad, load, enableMemoryTracking, maxMemorySnapshots]);
 
   const generate = useCallback(
     async (prompt: string): Promise<string> => {
@@ -328,10 +338,16 @@ export function useModel(
 
   const deleteModel = useCallback(
     async (fileName?: string): Promise<void> => {
-      const resolvedName = fileName ?? extractFileName(pathOrUrl);
-      ModelRegistry.deleteFile(resolvedName);
-      setIsReady(false);
-      setDownloadProgress(0);
+      const ownFile = extractFileName(pathOrUrl);
+      const target = fileName ?? ownFile;
+      if (target === ownFile) {
+        // The engine holds this model in memory: free it along with the file
+        latestLoad.current += 1;
+        setIsReady(false);
+        setDownloadProgress(0);
+        await modelRef.current?.unload();
+      }
+      ModelRegistry.deleteFile(target);
     },
     [pathOrUrl],
   );
@@ -423,10 +439,14 @@ export function useEmbedder(pathOrUrl: string, config?: UseEmbedderConfig): UseE
     [backend, visionBackend, audioBackend, maxInputLength, visionTokensPerImage, activationDataType, forceLoad],
   );
 
+  // As in useModel: a load that finds this moved was overtaken
+  const latestLoad = useRef(0);
+
   useEffect(() => {
     embedderRef.current = createEmbedder();
     setIsReady(false);
     return () => {
+      latestLoad.current += 1;
       try {
         embedderRef.current?.close();
       } catch (e) {
@@ -436,6 +456,8 @@ export function useEmbedder(pathOrUrl: string, config?: UseEmbedderConfig): UseE
   }, []);
 
   const load = useCallback(async () => {
+    const thisLoad = ++latestLoad.current;
+    const overtaken = () => latestLoad.current !== thisLoad;
     setIsReady(false);
     setError(null);
     setErrorCode(null);
@@ -444,12 +466,16 @@ export function useEmbedder(pathOrUrl: string, config?: UseEmbedderConfig): UseE
       if (embedderRef.current) {
         await embedderRef.current.loadModel(pathOrUrl, embedderConfig, {
           sha256,
-          onProgress: setDownloadProgress,
+          onProgress: (progress) => {
+            if (!overtaken()) setDownloadProgress(progress);
+          },
         });
+        if (overtaken()) return;
         setModelInfo(embedderRef.current.getModelInfo());
         setIsReady(true);
       }
     } catch (e: any) {
+      if (overtaken()) return;
       setError(e.message || "Failed to load embedding model");
       setErrorCode(e instanceof LiteRTLMError ? e.code : null);
     }

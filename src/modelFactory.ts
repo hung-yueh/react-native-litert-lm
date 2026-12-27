@@ -116,6 +116,9 @@ export type LiteRTLMInstance = Omit<LiteRTLM, "loadModel"> & {
   /**
    * The third argument is a download progress callback, or the options of
    * `ModelRegistry.resolveModel()` (`onProgress`, `headers`, `sha256`).
+   *
+   * The latest `loadModel()`, `unload()` or `close()` wins: a load still
+   * under way when another is called rejects with `MODEL_NOT_LOADED`.
    */
   loadModel: (
     pathOrUrl: string,
@@ -202,9 +205,10 @@ export function createLLM(options?: CreateLLMOptions): LiteRTLMInstance {
   let loadedConfig: LLMConfig | undefined;
   let loadedModelInfo: ModelInfo | null = null;
   let lastBudgetLevel: BudgetLevel = "ok";
-  // Moved by unload() and close(): a load still downloading or reading its
-  // bundle when either is called stops before the engine loads anything
-  let teardowns = 0;
+  // Moved by loadModel(), unload() and close(). The latest call wins, as it
+  // does in native code: a load that finds this moved rejects, before the
+  // engine loads anything if it was still downloading or reading its bundle
+  let lifecycle = 0;
   let closed = false;
   // Native rejects a message sent before a reset, load, unload or close that
   // hasn't finished, whether it is generating or waiting to start. Messages
@@ -289,6 +293,13 @@ export function createLLM(options?: CreateLLMOptions): LiteRTLMInstance {
     });
   };
 
+  const forgetLoadedModel = () => {
+    loadedModelPath = undefined;
+    loadedModelFileSize = -1;
+    loadedConfig = undefined;
+    loadedModelInfo = null;
+  };
+
   const augmentedLoadModel = async (
     pathOrUrl: string,
     config?: LLMConfig,
@@ -298,7 +309,7 @@ export function createLLM(options?: CreateLLMOptions): LiteRTLMInstance {
       warnDeprecated("LLMConfig.maxTokens", "maxContextTokens and maxOutputTokens");
     }
     if (closed) throw closedError();
-    const teardownsAtStart = teardowns;
+    const thisLoad = ++lifecycle;
     const modelPath = await ModelRegistry.resolveModel(
       pathOrUrl,
       typeof download === "object" ? download : { onProgress: download },
@@ -364,20 +375,25 @@ export function createLLM(options?: CreateLLMOptions): LiteRTLMInstance {
       }
     }
 
-    // A download another instance shares keeps running after this one is
-    // closed (useModel closes on unmount): the model must not load into it
-    if (teardowns !== teardownsAtStart) {
-      throw new LiteRTLMError(
-        "MODEL_NOT_LOADED",
-        `The instance was ${closed ? "closed" : "unloaded"} before ${modelPath} finished loading; nothing was loaded.`,
-      );
-    }
+    const assertLatest = () => {
+      if (lifecycle !== thisLoad) {
+        throw new LiteRTLMError(
+          "MODEL_NOT_LOADED",
+          `${modelPath} was not loaded: the instance was ${closed ? "closed" : "unloaded or given another model"} meanwhile.`,
+        );
+      }
+    };
+    assertLatest();
     // Replacing the engine cancels the message generating (native does that)
-    // and the messages waiting behind it (the queue does)
+    // and the messages waiting behind it (the queue does). Native frees the
+    // loaded model first, so it is gone even if this load fails.
     engineEpoch++;
-    const result = await native.loadModel(modelPath, effectiveConfig).catch((e: unknown) => {
+    forgetLoadedModel();
+    await native.loadModel(modelPath, effectiveConfig).catch((e: unknown) => {
       throw toTypedError(e, "load", { modelPath, config: sizingConfig(info, effectiveConfig) });
     });
+    // Native also resolves a load it freed again because a later call won
+    assertLatest();
 
     loadedModelPath = modelPath;
     loadedModelFileSize = fileSize;
@@ -389,8 +405,6 @@ export function createLLM(options?: CreateLLMOptions): LiteRTLMInstance {
       tracker.reset();
     }
     recordMemorySnapshot();
-
-    return result;
   };
 
   const getForecast = (): MemoryForecast | null => {
@@ -726,19 +740,16 @@ export function createLLM(options?: CreateLLMOptions): LiteRTLMInstance {
   // unload(), close() and resetConversation() go straight to native, never
   // through the queue: they must reach the message that is generating.
   const unloadWrapped = async (): Promise<void> => {
-    teardowns++;
+    lifecycle++;
     engineEpoch++;
+    forgetLoadedModel();
     await native.unload();
-    loadedModelPath = undefined;
-    loadedModelFileSize = -1;
-    loadedConfig = undefined;
-    loadedModelInfo = null;
     resetConversationManagerState();
     recordMemorySnapshot();
   };
 
   const closeWrapped = (): void => {
-    teardowns++;
+    lifecycle++;
     engineEpoch++;
     closed = true;
     native.close();

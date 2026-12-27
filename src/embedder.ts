@@ -82,9 +82,10 @@ const toParts = (input: EmbeddingInput): MultimodalPart[] =>
 export function createEmbedder(): EmbedderInstance {
   const native = NitroModules.createHybridObject<Embedder>("Embedder");
   let modelInfo: ModelInfo | null = null;
-  // Moved by unload() and close(): a load still downloading or reading its
-  // bundle when either is called stops before the engine loads anything
-  let teardowns = 0;
+  // Moved by loadModel(), unload() and close(). The latest call wins: a load
+  // that finds this moved rejects, before the engine loads anything if it was
+  // still downloading or reading its bundle
+  let lifecycle = 0;
   let closed = false;
 
   return {
@@ -92,7 +93,7 @@ export function createEmbedder(): EmbedderInstance {
       if (closed) {
         throw new LiteRTLMError("MODEL_NOT_LOADED", "This embedder is closed; create a new one with createEmbedder().");
       }
-      const teardownsAtStart = teardowns;
+      const thisLoad = ++lifecycle;
       const modelPath = await ModelRegistry.resolveModel(
         pathOrUrl,
         typeof download === "object" ? download : { onProgress: download },
@@ -132,15 +133,18 @@ export function createEmbedder(): EmbedderInstance {
         }
       }
 
-      // A download another instance shares keeps running after this one is
-      // closed (useEmbedder closes on unmount): the model must not load into it
-      if (teardowns !== teardownsAtStart) {
-        throw new LiteRTLMError(
-          "MODEL_NOT_LOADED",
-          `The embedder was ${closed ? "closed" : "unloaded"} before ${modelPath} finished loading; nothing was loaded.`,
-        );
-      }
+      const assertLatest = () => {
+        if (lifecycle !== thisLoad) {
+          throw new LiteRTLMError(
+            "MODEL_NOT_LOADED",
+            `${modelPath} was not loaded: the embedder was ${closed ? "closed" : "unloaded or given another model"} meanwhile.`,
+          );
+        }
+      };
+      assertLatest();
+      modelInfo = null; // native frees the loaded model first
       await typed("load", () => native.loadModel(modelPath, effective));
+      assertLatest();
       modelInfo = info;
     },
 
@@ -160,13 +164,13 @@ export function createEmbedder(): EmbedderInstance {
     getMemoryUsage: () => native.getMemoryUsage(),
 
     async unload() {
-      teardowns++;
-      await native.unload();
+      lifecycle++;
       modelInfo = null;
+      await native.unload();
     },
 
     close() {
-      teardowns++;
+      lifecycle++;
       closed = true;
       native.close();
       modelInfo = null;

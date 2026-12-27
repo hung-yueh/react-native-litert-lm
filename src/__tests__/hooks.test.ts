@@ -440,4 +440,111 @@ describe('useModel lifecycle races', () => {
     expect(mockLiteRTLM.loadModel).toHaveBeenCalledTimes(2);
     expect(hookResult.result.current.isReady).toBe(true);
   });
+
+  /** Hold the next model download open; call what it returns to end it. */
+  function holdDownload() {
+    let finish!: (path: string) => void;
+    let fail!: (e: Error) => void;
+    mockModelStore.downloadFile.mockImplementationOnce(
+      () => new Promise<string>((resolve, reject) => { finish = resolve; fail = reject; }),
+    );
+    return { finish: (path: string) => finish(path), fail: (e: Error) => fail(e) };
+  }
+
+  const settle = () => TestRenderer.act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+
+  /** useModel(url), its load of A.litertlm still downloading and switched to B.litertlm meanwhile */
+  async function switchDuringDownload() {
+    const download = holdDownload();
+    let hookResult: any;
+    await TestRenderer.act(async () => {
+      hookResult = renderHook((props: { url: string }) => useModel(props.url), {
+        url: 'https://example.com/A.litertlm',
+      });
+    });
+    hookResult.rerender({ url: '/models/B.litertlm' });
+    await settle();
+    expect(hookResult.result.current.isReady).toBe(true);
+    return { hookResult, download };
+  }
+
+  it('is ready without an error after Strict Mode mounts it twice', async () => {
+    const result: { current: any } = { current: null };
+    const Probe = () => {
+      result.current = useModel('/models/model.litertlm');
+      return null;
+    };
+    await TestRenderer.act(async () => {
+      TestRenderer.create(React.createElement(React.StrictMode, null, React.createElement(Probe)));
+    });
+    await settle();
+    expect(result.current).toMatchObject({ isReady: true, error: null, errorCode: null });
+  });
+
+  it('keeps the model it switched to when the first one finishes downloading later', async () => {
+    const { hookResult, download } = await switchDuringDownload();
+    await TestRenderer.act(async () => { download.finish('/mock/path/A.litertlm'); });
+    await settle();
+    expect(hookResult.result.current).toMatchObject({ isReady: true, error: null });
+    expect(mockLiteRTLM.loadModel.mock.calls.map(([path]) => path)).toEqual(['/models/B.litertlm']);
+  });
+
+  it('shows no error when the download it switched away from fails', async () => {
+    const { hookResult, download } = await switchDuringDownload();
+    await TestRenderer.act(async () => { download.fail(new Error('network down')); });
+    await settle();
+    expect(hookResult.result.current).toMatchObject({ isReady: true, error: null, errorCode: null });
+  });
+
+  it('loads again when a tracking option replaces its instance', async () => {
+    let hookResult: any;
+    await TestRenderer.act(async () => {
+      hookResult = renderHook(
+        (props: { track: boolean }) => useModel('/models/a.litertlm', { enableMemoryTracking: props.track }),
+        { track: false },
+      );
+    });
+    hookResult.rerender({ track: true });
+    await settle();
+    expect(mockLiteRTLM.close).toHaveBeenCalledTimes(1);
+    expect(mockLiteRTLM.loadModel).toHaveBeenCalledTimes(2);
+    expect(hookResult.result.current.isReady).toBe(true);
+  });
+
+  it('logs nothing when it unmounts during a download', async () => {
+    const consoleError = jest.spyOn(console, 'error').mockImplementation(() => {});
+    const download = holdDownload();
+    let hookResult: any;
+    await TestRenderer.act(async () => {
+      hookResult = renderHook(() => useModel('https://example.com/A.litertlm'));
+    });
+    consoleError.mockClear();
+    hookResult.unmount();
+    await TestRenderer.act(async () => { download.finish('/mock/path/A.litertlm'); });
+    await settle();
+    expect(consoleError).not.toHaveBeenCalled();
+    consoleError.mockRestore();
+  });
+
+  it('deleteModel() frees the engine that holds the model', async () => {
+    let hookResult: any;
+    await TestRenderer.act(async () => {
+      hookResult = renderHook(() => useModel('https://example.com/model.litertlm'));
+    });
+    await TestRenderer.act(async () => { await hookResult.result.current.deleteModel(); });
+    expect(mockLiteRTLM.unload).toHaveBeenCalledTimes(1);
+    expect(mockModelStore.deleteFile).toHaveBeenCalledWith('model.litertlm');
+    expect(hookResult.result.current.isReady).toBe(false);
+  });
+
+  it("deleteModel() of another file leaves the hook's model ready", async () => {
+    let hookResult: any;
+    await TestRenderer.act(async () => {
+      hookResult = renderHook(() => useModel('https://example.com/model.litertlm'));
+    });
+    await TestRenderer.act(async () => { await hookResult.result.current.deleteModel('old.litertlm'); });
+    expect(mockModelStore.deleteFile).toHaveBeenCalledWith('old.litertlm');
+    expect(mockLiteRTLM.unload).not.toHaveBeenCalled();
+    expect(hookResult.result.current.isReady).toBe(true);
+  });
 });

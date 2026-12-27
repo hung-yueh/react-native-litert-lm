@@ -1,5 +1,10 @@
 import { createLLM } from '../modelFactory';
-import { mockLiteRTLM, mockModelStore } from '../__mocks__/react-native-nitro-modules';
+import {
+  mockLiteRTLM,
+  mockModelInspector,
+  mockModelStore,
+  mockNativeModelInfo,
+} from '../__mocks__/react-native-nitro-modules';
 
 describe('modelFactory Security & Proxy Unit Tests', () => {
   let llm: ReturnType<typeof createLLM>;
@@ -100,6 +105,51 @@ describe('modelFactory Security & Proxy Unit Tests', () => {
     // An unloaded instance loads again
     await llm.loadModel('/mock/path/model.litertlm');
     expect(mockLiteRTLM.loadModel).toHaveBeenCalledTimes(1);
+  });
+
+  it('lets the latest loadModel() win over an older one that is still downloading', async () => {
+    const finish = holdDownload();
+    const older = llm.loadModel('https://example.com/older.litertlm');
+    await llm.loadModel('/models/newer.litertlm');
+    finish('/mock/path/older.litertlm');
+
+    await expect(older).rejects.toMatchObject({ code: 'MODEL_NOT_LOADED' });
+    expect(mockLiteRTLM.loadModel.mock.calls.map(([path]) => path)).toEqual(['/models/newer.litertlm']);
+    expect(llm.getModelInfo()?.path).toBe('/models/newer.litertlm');
+  });
+
+  it('rejects a load that unload() overtook in the engine, and records no model', async () => {
+    let finishNative!: () => void;
+    mockLiteRTLM.loadModel.mockImplementationOnce(
+      () => new Promise<void>((resolve) => { finishNative = resolve; }),
+    );
+    const load = llm.loadModel('/models/a.litertlm');
+    await new Promise((r) => setTimeout(r, 0)); // the engine is loading now
+    expect(mockLiteRTLM.loadModel).toHaveBeenCalledTimes(1);
+    await llm.unload();
+    finishNative(); // native resolves a load it freed again
+
+    await expect(load).rejects.toMatchObject({ code: 'MODEL_NOT_LOADED' });
+    expect(llm.getModelInfo()).toBeNull();
+  });
+
+  it('forgets the previous model when the load that replaces it fails', async () => {
+    await llm.loadModel('/models/first.litertlm');
+    expect(llm.getModelInfo()).not.toBeNull();
+    // Native frees the loaded model before it loads the next one
+    mockLiteRTLM.loadModel.mockRejectedValueOnce(new Error('[LiteRTLM:load:INTERNAL] no engine'));
+    await expect(llm.loadModel('/models/second.litertlm')).rejects.toMatchObject({ code: 'ENGINE_INIT_FAILED' });
+
+    expect(llm.getModelInfo()).toBeNull();
+    expect(llm.getMemoryForecast()).toBeNull();
+  });
+
+  it('keeps the loaded model when a load is refused before it reaches the engine', async () => {
+    await llm.loadModel('/models/first.litertlm');
+    mockModelInspector.inspect.mockResolvedValueOnce({ ...mockNativeModelInfo(), modelType: 'embedding' as any });
+    await expect(llm.loadModel('/models/embedder.litertlm')).rejects.toMatchObject({ code: 'MODEL_TYPE_MISMATCH' });
+
+    expect(llm.getModelInfo()?.path).toBe('/models/first.litertlm');
   });
 
   it('should throw an error for invalid model URL', async () => {
