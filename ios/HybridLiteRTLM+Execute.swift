@@ -29,6 +29,30 @@ struct PreprocessedPart {
     let label: String
 }
 
+// MARK: - Images
+
+/// Whether LiteRT-LM's image decoder reads the picture's format (as of 0.21).
+/// HEIC, WebP, AVIF and TIFF, which pickers hand out too, fail there.
+private func engineReads(_ image: UIImage) -> Bool {
+    ["public.jpeg", "public.png", "com.compuserve.gif", "com.microsoft.bmp"].contains(image.cgImage?.utType as String? ?? "")
+}
+
+/// `image` as a JPEG of at most `maxDimension`. A turned photo keeps its
+/// orientation as the JPEG's tag, which the engine applies.
+private func engineJPEG(_ image: UIImage, maxDimension: Int = 1024) -> Data? {
+    let scale = min(1, CGFloat(maxDimension) / max(image.size.width, image.size.height))
+    let size = CGSize(width: image.size.width * scale, height: image.size.height * scale)
+    // Drawing it instead would decode a HEIC photo whole: 400 MB for 48 MP
+    return image.preparingThumbnail(of: size)?.jpegData(compressionQuality: 0.9)
+}
+
+/// A picture's bytes as the engine can take them: unchanged, whatever its
+/// size, unless it is in a format only iOS reads, which becomes a JPEG.
+func engineImage(_ data: Data) -> Data {
+    guard let image = UIImage(data: data), !engineReads(image) else { return data }
+    return engineJPEG(image) ?? data
+}
+
 // MARK: - Execute pipeline
 
 extension HybridLiteRTLM {
@@ -299,32 +323,20 @@ extension HybridLiteRTLM {
         return (jsonString, temps)
     }
 
-    // internal (not private) so unit tests can exercise the scaling path directly
+    /// The picture at `imagePath` as the engine can take it: that file when the
+    /// engine reads its format and it is no larger than `maxDimension`, else a
+    /// JPEG copy, which the caller deletes. The cap keeps memory down: the engine
+    /// decodes a picture whole before it scales it to the model's input.
     func scaleImageIfNeeded(_ imagePath: String, maxDimension: Int = 1024) -> String {
         guard let image = UIImage(contentsOfFile: imagePath) else { return imagePath }
-        let w = Int(image.size.width), h = Int(image.size.height)
-        guard max(w, h) > maxDimension else { return imagePath }
-        let scale = CGFloat(maxDimension) / CGFloat(max(w, h))
-        let newSize = CGSize(width: CGFloat(w) * scale, height: CGFloat(h) * scale)
-        // Force scale 1: the default renderer format uses the device screen
-        // scale (2–3×), which would emit up to 3072px for a 1024pt target and
-        // defeat the downscale entirely.
-        let format = UIGraphicsImageRendererFormat.default()
-        format.scale = 1
-        let renderer = UIGraphicsImageRenderer(size: newSize, format: format)
-        let scaled = renderer.image { _ in image.draw(in: CGRect(origin: .zero, size: newSize)) }
-        let tmp = (NSTemporaryDirectory() as NSString)
-            .appendingPathComponent("litert_scaled_\(UUID().uuidString).jpg")
-        if let data = scaled.jpegData(compressionQuality: 0.9) {
-            do {
-                try data.write(to: URL(fileURLWithPath: tmp))
-                return tmp
-            } catch {
-                NSLog("[LiteRTLM] Failed to write scaled image to temp file: \(error.localizedDescription)")
-                return imagePath
-            }
+        if engineReads(image), max(image.size.width, image.size.height) <= CGFloat(maxDimension) { return imagePath }
+        guard let jpeg = engineJPEG(image, maxDimension: maxDimension) else { return imagePath }
+        do {
+            return try saveDataToTempFile(jpeg, ext: "jpg")
+        } catch {
+            NSLog("[LiteRTLM] Failed to write scaled image to temp file: \(error.localizedDescription)")
+            return imagePath
         }
-        return imagePath
     }
 
     private func saveDataToTempFile(_ data: Data, ext: String) throws -> String {

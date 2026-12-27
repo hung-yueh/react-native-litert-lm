@@ -156,8 +156,14 @@ const reply = await llm.execute(
   </div>
   <p>
     Buffers are staged to temp files for the engine's file-based API and
-    cleaned up after inference. Image paths are auto-scaled to 1024px on both
+    cleaned up after inference. A picture over 1024px is scaled down, and one in
+    a format only the phone reads (HEIC, WebP) is converted to JPEG, on both
     platforms.
+  </p>
+  <p>
+    The engine ignores transparency, so dark ink on a transparent background
+    reaches the model as black on black: draw a signature or a chart onto white
+    before you send it.
   </p>
   <p>
     Images and audio need a bundle with the matching encoder (e.g. Gemma 4

@@ -548,48 +548,6 @@ class HybridLiteRTLM : HybridLiteRTLMSpec() {
     // -------------------------------------------------------------------------
     // Multimodal methods
     // -------------------------------------------------------------------------
-    
-    /**
-     * Resize image if dimensions exceed maxDimension to prevent OOM.
-     * Gemma 3n's vision encoder is optimized for 512x512 or 1024x1024.
-     * Passing larger images can spike memory 500MB+.
-     */
-    private fun resizeImageIfNeeded(imagePath: String, maxDimension: Int = 1024): String {
-        val originalBitmap = android.graphics.BitmapFactory.decodeFile(imagePath)
-            ?: throw LiteRTLMNativeException(
-                "execute", "INVALID_ARGUMENT", "INVALID_INPUT", "Failed to decode image: $imagePath",
-            )
-
-        val width = originalBitmap.width
-        val height = originalBitmap.height
-
-        // If already within bounds, return original path
-        if (width <= maxDimension && height <= maxDimension) {
-            originalBitmap.recycle()
-            return imagePath
-        }
-
-        Log.i(TAG, "Resizing image from ${width}x${height} to fit ${maxDimension}px")
-
-        val scale = maxDimension.toFloat() / maxOf(width, height)
-        val newWidth = (width * scale).toInt()
-        val newHeight = (height * scale).toInt()
-
-        val resizedBitmap = android.graphics.Bitmap.createScaledBitmap(originalBitmap, newWidth, newHeight, true)
-        originalBitmap.recycle()
-
-        // Save to temp file
-        val cacheDir = LiteRTLMInitProvider.applicationContext?.cacheDir
-            ?: throw RuntimeException("Application context not available for image resizing")
-        val tempFile = java.io.File(cacheDir, "resized_${java.util.UUID.randomUUID()}.jpg")
-        java.io.FileOutputStream(tempFile).use { out ->
-            resizedBitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 90, out)
-        }
-        resizedBitmap.recycle()
-
-        Log.i(TAG, "Resized image saved to: ${tempFile.absolutePath} (${newWidth}x${newHeight})")
-        return tempFile.absolutePath
-    }
 
     override fun sendMessageWithImage(message: String, imagePath: String): Promise<String> =
         execute(
@@ -1141,9 +1099,11 @@ class HybridLiteRTLM : HybridLiteRTLMSpec() {
                         PartType.IMAGE -> {
                             val imagePath = part.path ?: tempFile(part.bytes!!, "jpg")
                             requireMediaFile(imagePath, "Image")
-                            val processedPath = resizeImageIfNeeded(imagePath)
-                            if (processedPath != imagePath) tempFiles.add(File(processedPath))
-                            contents.add(Content.ImageFile(processedPath))
+                            val enginePath = engineImage(imagePath) ?: throw LiteRTLMNativeException(
+                                "execute", "INVALID_ARGUMENT", "INVALID_INPUT", "Failed to decode image: $imagePath",
+                            )
+                            if (enginePath != imagePath) tempFiles.add(File(enginePath))
+                            contents.add(Content.ImageFile(enginePath))
                             userTextRepresentation += "[Image] "
                         }
                         PartType.AUDIO -> {

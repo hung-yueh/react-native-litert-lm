@@ -286,6 +286,61 @@ class HybridLiteRTLMTests: XCTestCase {
         XCTAssertEqual(size.width / size.height, 2.0, accuracy: 0.05)
     }
 
+    /// What `scaleImageIfNeeded` makes of a picture stored as `data`.
+    private func scaled(_ data: Data) throws -> UIImage {
+        let path = NSTemporaryDirectory() + "scale_test_\(UUID().uuidString)"
+        try data.write(to: URL(fileURLWithPath: path))
+        defer { try? FileManager.default.removeItem(atPath: path) }
+        let scaledPath = bridge.scaleImageIfNeeded(path)
+        XCTAssertNotEqual(scaledPath, path)
+        defer { try? FileManager.default.removeItem(atPath: scaledPath) }
+        let jpeg = try Data(contentsOf: URL(fileURLWithPath: scaledPath))
+        XCTAssertEqual(Array(jpeg.prefix(2)), [0xFF, 0xD8], "a JPEG, which the engine reads")
+        return try XCTUnwrap(UIImage(data: jpeg))
+    }
+
+    func testScaleImageKeepsAPhotoUpright() throws {
+        // 2048x1024 pixels to be shown turned by 90°, as an iPhone stores a portrait photo
+        let path = try makeTestImage(width: 2048, height: 1024)
+        defer { try? FileManager.default.removeItem(atPath: path) }
+        let pixels = try XCTUnwrap(UIImage(contentsOfFile: path)?.cgImage)
+        let photo = UIImage(cgImage: pixels, scale: 1, orientation: .right)
+        XCTAssertEqual(try scaled(photo.jpegData(compressionQuality: 0.9)!).size, CGSize(width: 512, height: 1024))
+    }
+
+    func testAFormatTheEngineCantReadBecomesAJPEG() throws {
+        let path = try makeTestImage(width: 64, height: 48)
+        defer { try? FileManager.default.removeItem(atPath: path) }
+        let tiff = NSMutableData()
+        let writer = try XCTUnwrap(CGImageDestinationCreateWithData(tiff, "public.tiff" as CFString, 1, nil))
+        CGImageDestinationAddImage(writer, try XCTUnwrap(UIImage(contentsOfFile: path)?.cgImage), nil)
+        XCTAssertTrue(CGImageDestinationFinalize(writer))
+        XCTAssertEqual(try scaled(tiff as Data).size, CGSize(width: 64, height: 48))
+        XCTAssertEqual(Array(engineImage(tiff as Data).prefix(2)), [0xFF, 0xD8], "for the embedder too")
+    }
+
+    func testTheEmbedderGetsAPictureTheEngineReadsByteForByte() throws {
+        let path = try makeTestImage(width: 2048, height: 1024)
+        defer { try? FileManager.default.removeItem(atPath: path) }
+        let jpeg = try Data(contentsOf: URL(fileURLWithPath: path))
+        XCTAssertEqual(engineImage(jpeg), jpeg)
+        XCTAssertEqual(engineImage(Data("not a picture".utf8)), Data("not a picture".utf8))
+    }
+
+    func testScaleImagePutsATransparentPictureOnWhite() throws {
+        let format = UIGraphicsImageRendererFormat.default()
+        format.scale = 1
+        format.opaque = false
+        let clear = UIGraphicsImageRenderer(size: CGSize(width: 2048, height: 1024), format: format).pngData { _ in }
+        let image = try XCTUnwrap(try scaled(clear).cgImage)
+        var pixel = [UInt8](repeating: 0, count: 4)
+        let context = CGContext(
+            data: &pixel, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)
+        context?.draw(image, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+        XCTAssertGreaterThan(pixel[0], 250, "dark ink stays readable on white; on black it would vanish")
+    }
+
     func testScaleImageLeavesSmallImagesUntouched() throws {
         let path = try makeTestImage(width: 512, height: 256)
         defer { try? FileManager.default.removeItem(atPath: path) }

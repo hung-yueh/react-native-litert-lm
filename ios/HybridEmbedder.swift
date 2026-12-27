@@ -404,7 +404,7 @@ private enum EmbeddingInput {
                 text.withCString { litert_lm_input_data_create(kLiteRtLmInputDataTypeText, $0, strlen($0), out) }
             }
         case .image(let media):
-            let data = try media.read("Image")
+            let data = engineImage(try media.read("Image"))
             return try LiteRTLMNativeError.created(.embed, context) { out in
                 data.withUnsafeBytes { litert_lm_input_data_create(kLiteRtLmInputDataTypeImage, $0.baseAddress, data.count, out) }
             }

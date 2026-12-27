@@ -200,7 +200,7 @@ private fun MultimodalPart.capture(): () -> InputData = when (type) {
         val value = text ?: ""
         { InputData.Text(value) }
     }
-    PartType.IMAGE -> media(path, imageBuffer, "Image") { InputData.Image(it) }
+    PartType.IMAGE -> media(path, imageBuffer, "Image") { InputData.Image(engineImage(it)) }
     PartType.AUDIO -> media(path, audioBuffer, "Audio") { InputData.Audio(it) }
     PartType.TOOLRESULT -> throw LiteRTLMNativeException(
         "embed", "INVALID_ARGUMENT", "INVALID_INPUT", "Embeddings take text, image and audio parts only",
