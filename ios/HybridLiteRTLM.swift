@@ -86,37 +86,18 @@ public class HybridLiteRTLM: HybridLiteRTLMSpec_base, HybridLiteRTLMSpec_protoco
     /// busy with a load or a generation.
     private let memoryQueue = DispatchQueue(label: "dev.litert.engine.memory", qos: .utility)
 
-    // Default configuration variables
-    /// Readable by tests: a failed GPU/NPU init falls back to CPU and updates this.
+    /// The latest load's config. A setting it leaves out takes its default where
+    /// it is used, so no load inherits one from the load before it.
+    private var config: LLMConfig?
+    /// What the latest load asked for; CPU once a failed GPU/NPU init fell back to it. Readable by tests.
     private(set) var backend: Backend = .cpu
-    private var temperature: Double = 0.7
-    private var topK: Int = 40
-    private var topP: Double = 0.95
-    private var maxContextTokens: Int = 4096
-    private var maxOutputTokens: Int = 1024
-    private var systemPrompt: String?
-    private var tools: [ToolDefinition]?
-    /// The engine's speculative-decoding mode (LLMConfig), nil for the default (off).
-    private var speculativeDecodingMode: SpeculativeDecodingMode?
     /// Whether the loaded bundle ships a drafter (e.g. Gemma 4's MTP). Without
     /// one, a request to speculate is skipped.
     private var bundleHasDrafter = false
     /// LLMConfig.exactStats: the live engine is in benchmark mode, so getStats() can read its numbers.
-    private(set) var exactStats: Bool = false
-    private var chatTemplate: String?
-    private var numThreads: Int?
-    private var maxVisionTokensPerImage: Int?
-    private var metalResidencySet: Bool?
-    private(set) var singleThreadedExecution: Bool?
-    private var prefillChunkSize: Int?
-    private var activationDataType: ActivationDataType?
-    private var loraPath: String?
-    private var audioLoraPath: String?
-    private var loraRank: Int?
-    private var streamToolCalls: Bool = false
-    var enableStructuredOutput: Bool = false
-    private var thinkingOptions: ThinkingOptions?
-    private var toolCallChannelName: String = "tool_call"
+    private(set) var exactStats = false
+    private(set) var singleThreadedExecution = false
+    private(set) var enableStructuredOutput = false
 
     /// Encoders the live engine was created with; execute() rejects media
     /// parts for a missing one with a typed error instead of an engine failure.
@@ -201,7 +182,7 @@ public class HybridLiteRTLM: HybridLiteRTLMSpec_base, HybridLiteRTLMSpec_protoco
     /// a message is generating, `queue` runs its stream, so this gives up
     /// after a moment and returns -1.
     public func countTokens(text: String) throws -> Double {
-        if singleThreadedExecution == true {
+        if singleThreadedExecution {
             return countTokensOnQueue(text, wait: .milliseconds(50))
         }
         return tokenize(text)
@@ -438,60 +419,12 @@ public class HybridLiteRTLM: HybridLiteRTLMSpec_base, HybridLiteRTLMSpec_protoco
                 return
             }
             
-            // Extract configurations
-            if let config = config {
-                if let b = config.backend { self.backend = b }
-                if let t = config.temperature { self.temperature = t }
-                if let k = config.topK { self.topK = Int(k) }
-                if let p = config.topP { self.topP = p }
-                // New split fields take priority over legacy maxTokens
-                if let ctx = config.maxContextTokens { self.maxContextTokens = Int(ctx) }
-                if let out = config.maxOutputTokens { self.maxOutputTokens = Int(out) }
-                // Legacy: if only maxTokens is set, map to both for backward compat
-                if config.maxContextTokens == nil && config.maxOutputTokens == nil,
-                   let m = config.maxTokens {
-                    self.maxContextTokens = Int(m)
-                    self.maxOutputTokens = Int(m)
-                }
-                if let s = config.systemPrompt { self.systemPrompt = s }
-                self.tools = config.tools
-                self.speculativeDecodingMode = SpeculativeDecodingMode.resolve(
-                    config.speculativeDecodingMode, legacy: config.enableSpeculativeDecoding)
-                self.exactStats = config.exactStats ?? false
-                self.chatTemplate = config.chatTemplate
-                self.numThreads = config.numThreads.map { Int($0) }
-                self.maxVisionTokensPerImage = config.maxVisionTokensPerImage.map { Int($0) }
-                self.metalResidencySet = config.gpu?.metalResidencySet
-                self.singleThreadedExecution = config.singleThreadedExecution
-                self.prefillChunkSize = config.prefillChunkSize.map { Int($0) }
-                self.activationDataType = config.activationDataType
-                self.loraPath = config.loraPath
-                self.audioLoraPath = config.audioLoraPath
-                self.loraRank = config.loraRank.map { Int($0) }
-                self.streamToolCalls = config.streamToolCalls ?? false
-                if let ch = config.toolCallChannelName { self.toolCallChannelName = ch }
-                self.enableStructuredOutput = config.enableStructuredOutput ?? false
-                self.thinkingOptions = config.thinking
-            } else {
-                self.tools = nil
-                self.speculativeDecodingMode = nil
-                self.exactStats = false
-                self.chatTemplate = nil
-                self.numThreads = nil
-                self.maxVisionTokensPerImage = nil
-                self.metalResidencySet = nil
-                self.singleThreadedExecution = nil
-                self.prefillChunkSize = nil
-                self.activationDataType = nil
-                self.loraPath = nil
-                self.audioLoraPath = nil
-                self.loraRank = nil
-                self.streamToolCalls = false
-                self.toolCallChannelName = "tool_call"
-                self.enableStructuredOutput = false
-                self.thinkingOptions = nil
-            }
-            
+            self.config = config
+            self.backend = config?.backend ?? .cpu
+            self.exactStats = config?.exactStats ?? false
+            self.singleThreadedExecution = config?.singleThreadedExecution ?? false
+            self.enableStructuredOutput = config?.enableStructuredOutput ?? false
+
             // Map main backend string
             let mainBackendStr = self.backend == .gpu ? "gpu" : (self.backend == .npu ? "gpu" : "cpu")
             
@@ -719,44 +652,50 @@ public class HybridLiteRTLM: HybridLiteRTLMSpec_base, HybridLiteRTLMSpec_protoco
     
     // MARK: - Internal Engine Helpers
 
+    /// The deprecated `maxTokens` sets both limits, when neither newer field is set.
+    private var legacyMaxTokens: Double? {
+        config?.maxContextTokens == nil && config?.maxOutputTokens == nil ? config?.maxTokens : nil
+    }
+
     /// Apply the load's settings to one engine attempt. Throws when the engine
     /// rejects one (C API 1.0 setters return a status). Runs on `queue`.
     private func configureEngineSettings(_ s: OpaquePointer, modelPath: String) throws {
         func set(_ what: String, _ call: () -> LiteRtLmStatusCode) throws {
             try LiteRTLMNativeError.check(.load, "Failed to set \(what)", call)
         }
+        let maxContextTokens = Int32(js: config?.maxContextTokens ?? legacyMaxTokens ?? 4096)
         try set("maxContextTokens \(maxContextTokens)") {
-            litert_lm_engine_settings_set_max_num_tokens(s, Int32(maxContextTokens))
+            litert_lm_engine_settings_set_max_num_tokens(s, maxContextTokens)
         }
         if exactStats {
             try set("benchmark mode (exactStats)") { litert_lm_engine_settings_enable_benchmark(s) }
         }
 
         // Memory tuning knobs (v0.14 C API)
-        if let threads = numThreads {
-            try set("numThreads \(threads)") { litert_lm_engine_settings_set_num_threads(s, Int32(threads)) }
+        if let threads = config?.numThreads.map({ Int32(js: $0) }) {
+            try set("numThreads \(threads)") { litert_lm_engine_settings_set_num_threads(s, threads) }
         }
-        if let chunk = prefillChunkSize {
-            try set("prefillChunkSize \(chunk)") { litert_lm_engine_settings_set_prefill_chunk_size(s, Int32(chunk)) }
+        if let chunk = config?.prefillChunkSize.map({ Int32(js: $0) }) {
+            try set("prefillChunkSize \(chunk)") { litert_lm_engine_settings_set_prefill_chunk_size(s, chunk) }
         }
         // LiteRT-LM 0.18 engine knobs; unset leaves the engine default.
-        if let tokens = maxVisionTokensPerImage {
+        if let tokens = config?.maxVisionTokensPerImage.map({ Int32(js: $0) }) {
             try set("maxVisionTokensPerImage \(tokens)") {
-                litert_lm_engine_settings_set_max_vision_tokens_per_image(s, Int32(tokens))
+                litert_lm_engine_settings_set_max_vision_tokens_per_image(s, tokens)
             }
         }
-        if let residency = metalResidencySet {
+        if let residency = config?.gpu?.metalResidencySet {
             try set("gpu.metalResidencySet") { litert_lm_engine_settings_set_gpu_enable_metal_residency_set(s, residency) }
         }
-        if let single = singleThreadedExecution {
+        if let single = config?.singleThreadedExecution {
             try set("singleThreadedExecution") { litert_lm_engine_settings_set_single_threaded_execution(s, single) }
         }
-        if let adt = activationDataType {
+        if let adt = config?.activationDataType {
             try set("activationDataType") { litert_lm_engine_settings_set_activation_data_type(s, adt.cValue) }
         }
-        if let rank = loraRank {
-            try set("loraRank \(rank)") { litert_lm_engine_settings_set_lora_rank(s, Int32(rank)) }
-            let ranks: [Int32] = [Int32(rank)]
+        if let rank = config?.loraRank.map({ Int32(js: $0) }) {
+            try set("loraRank \(rank)") { litert_lm_engine_settings_set_lora_rank(s, rank) }
+            let ranks = [rank]
             try set("the supported LoRA ranks") {
                 ranks.withUnsafeBufferPointer { litert_lm_engine_settings_set_supported_lora_ranks(s, $0.baseAddress, $0.count) }
             }
@@ -764,7 +703,8 @@ public class HybridLiteRTLM: HybridLiteRTLMSpec_base, HybridLiteRTLMSpec_protoco
 
         // The engine's default for every conversation. On or adaptive loads
         // the bundle's drafter now; a bundle without one loads without it.
-        if let mode = speculativeDecodingMode {
+        if let mode = SpeculativeDecodingMode.resolve(
+            config?.speculativeDecodingMode, legacy: config?.enableSpeculativeDecoding) {
             if mode == .off || bundleHasDrafter {
                 try mode.apply(.load) { litert_lm_engine_settings_set_speculative_decoding_config(s, $0) }
             } else {
@@ -836,8 +776,9 @@ public class HybridLiteRTLM: HybridLiteRTLMSpec_base, HybridLiteRTLMSpec_protoco
         }
         defer { litert_lm_session_config_delete(sessionConfig) }
 
+        let maxOutputTokens = Int32(js: config?.maxOutputTokens ?? legacyMaxTokens ?? 1024)
         try set("maxOutputTokens \(maxOutputTokens)") {
-            litert_lm_session_config_set_max_output_tokens(sessionConfig, Int32(maxOutputTokens))
+            litert_lm_session_config_set_max_output_tokens(sessionConfig, maxOutputTokens)
         }
 
         // v0.14: LiteRtLmSamplerParams is an opaque handle (create/set/delete)
@@ -845,14 +786,15 @@ public class HybridLiteRTLM: HybridLiteRTLMSpec_base, HybridLiteRTLMSpec_protoco
             litert_lm_sampler_params_create(kLiteRtLmSamplerTypeTopP, $0)
         }
         defer { litert_lm_sampler_params_delete(sampler) }
-        try set("topK \(topK)") { litert_lm_sampler_params_set_top_k(sampler, Int32(topK)) }
+        let topK = Int32(js: config?.topK ?? 40), topP = config?.topP ?? 0.95, temperature = config?.temperature ?? 0.7
+        try set("topK \(topK)") { litert_lm_sampler_params_set_top_k(sampler, topK) }
         try set("topP \(topP)") { litert_lm_sampler_params_set_top_p(sampler, Float(topP)) }
         try set("temperature \(temperature)") { litert_lm_sampler_params_set_temperature(sampler, Float(temperature)) }
         try set("the sampler seed") { litert_lm_sampler_params_set_seed(sampler, 0) }
         try set("the sampler parameters") { litert_lm_session_config_set_sampler_params(sessionConfig, sampler) }
 
         // A LoRA file the engine can't open is reported and skipped, as before 0.19.
-        if let loraPath = loraPath {
+        if let loraPath = config?.loraPath {
             do {
                 try set("the LoRA path \(loraPath)") {
                     loraPath.withCString { litert_lm_session_config_set_lora_path(sessionConfig, $0) }
@@ -861,7 +803,7 @@ public class HybridLiteRTLM: HybridLiteRTLMSpec_base, HybridLiteRTLMSpec_protoco
                 NSLog("[LiteRTLM] %@ — continuing without it", "\(error)")
             }
         }
-        if let audioLoraPath = audioLoraPath {
+        if let audioLoraPath = config?.audioLoraPath {
             do {
                 try set("the audio LoRA path \(audioLoraPath)") {
                     audioLoraPath.withCString { litert_lm_session_config_set_audio_lora_path(sessionConfig, $0) }
@@ -884,15 +826,15 @@ public class HybridLiteRTLM: HybridLiteRTLMSpec_base, HybridLiteRTLMSpec_protoco
 
         try set("the session config") { litert_lm_conversation_config_set_session_config(convConfig, sessionConfig) }
 
-        if let template = chatTemplate {
+        if let template = config?.chatTemplate {
             try set("chatTemplate") {
                 template.withCString { litert_lm_conversation_config_set_prompt_template(convConfig, $0) }
             }
         }
 
-        if streamToolCalls {
+        if config?.streamToolCalls == true {
             try set("streamToolCalls") {
-                toolCallChannelName.withCString { litert_lm_conversation_config_set_stream_tool_calls(convConfig, true, $0) }
+                (config?.toolCallChannelName ?? "tool_call").withCString { litert_lm_conversation_config_set_stream_tool_calls(convConfig, true, $0) }
             }
         }
 
@@ -907,7 +849,7 @@ public class HybridLiteRTLM: HybridLiteRTLMSpec_base, HybridLiteRTLMSpec_protoco
             }
         }
 
-        if let thinking = thinkingOptions {
+        if let thinking = config?.thinking {
             let thinkingConfig = try LiteRTLMNativeError.created(.load, "Failed to allocate a thinking config") {
                 litert_lm_thinking_config_create($0)
             }
@@ -915,15 +857,15 @@ public class HybridLiteRTLM: HybridLiteRTLMSpec_base, HybridLiteRTLMSpec_protoco
             try set("thinking.enabled") {
                 litert_lm_thinking_config_set_enable_thinking(thinkingConfig, thinking.enabled ?? true)
             }
-            if let budget = thinking.tokenBudget {
+            if let budget = thinking.tokenBudget.map({ Int32(js: $0) }) {
                 try set("thinking.tokenBudget \(budget)") {
-                    litert_lm_thinking_config_set_thinking_token_budget(thinkingConfig, Int32(budget))
+                    litert_lm_thinking_config_set_thinking_token_budget(thinkingConfig, budget)
                 }
             }
             try set("the thinking config") { litert_lm_conversation_config_set_thinking_config(convConfig, thinkingConfig) }
         }
 
-        if let systemPrompt = systemPromptOverride ?? self.systemPrompt {
+        if let systemPrompt = systemPromptOverride ?? config?.systemPrompt {
             // The engine wraps this payload itself ({"role":"system","content":<payload>}),
             // so pass content only, as a content-part ARRAY: the Gemma chat template
             // iterates non-string content as a list of {type, text} parts. (Verified
@@ -947,7 +889,7 @@ public class HybridLiteRTLM: HybridLiteRTLMSpec_base, HybridLiteRTLMSpec_protoco
             }
         }
 
-        if let tools = tools, !tools.isEmpty {
+        if let tools = config?.tools, !tools.isEmpty {
             try set("the tools") {
                 Self.toolsJson(tools).withCString { litert_lm_conversation_config_set_tools(convConfig, $0) }
             }

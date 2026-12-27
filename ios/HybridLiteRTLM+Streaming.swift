@@ -120,7 +120,7 @@ extension HybridLiteRTLM {
         // singleThreadedExecution: queued work runs only while a caller drives
         // it (c/conversation.h, LiteRT-LM 0.19), so drive this stream here, on
         // `queue` — never the JS thread. Its callbacks run inside this call.
-        if singleThreadedExecution == true {
+        if singleThreadedExecution {
             do {
                 try LiteRTLMNativeError.check(.execute, "Failed to run the stream (singleThreadedExecution)") {
                     litert_lm_conversation_wait_until_done(conversation)

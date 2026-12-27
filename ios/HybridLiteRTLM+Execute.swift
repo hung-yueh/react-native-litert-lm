@@ -357,14 +357,14 @@ extension HybridLiteRTLM {
 
         let args = try create("the message options") { litert_lm_conversation_optional_args_create($0) }
         do {
-            if let maxOut = options.maxOutputTokens {
-                try set("maxOutputTokens \(Int(maxOut))") {
-                    litert_lm_conversation_optional_args_set_max_output_tokens(args, Int32(maxOut))
+            if let maxOut = options.maxOutputTokens.map({ Int32(js: $0) }) {
+                try set("maxOutputTokens \(maxOut)") {
+                    litert_lm_conversation_optional_args_set_max_output_tokens(args, maxOut)
                 }
             }
-            if let budget = options.visualTokenBudget {
-                try set("visualTokenBudget \(Int(budget))") {
-                    litert_lm_conversation_optional_args_set_visual_token_budget(args, Int32(budget))
+            if let budget = options.visualTokenBudget.map({ Int32(js: $0) }) {
+                try set("visualTokenBudget \(budget)") {
+                    litert_lm_conversation_optional_args_set_visual_token_budget(args, budget)
                 }
             }
             // v0.15: constrained decoding. Schema takes precedence over regex.
@@ -397,7 +397,7 @@ extension HybridLiteRTLM {
                     try set("frequencyPenalty") { litert_lm_repetition_penalty_config_set_frequency_penalty(penalty, Float(v)) }
                 }
                 if let v = options.penaltyWindowSize {
-                    try set("penaltyWindowSize") { litert_lm_repetition_penalty_config_set_window_size(penalty, Int32(v)) }
+                    try set("penaltyWindowSize") { litert_lm_repetition_penalty_config_set_window_size(penalty, Int32(js: v)) }
                 }
                 try set("the repetition penalties") {
                     litert_lm_conversation_optional_args_set_repetition_penalty_config(args, penalty)
@@ -407,10 +407,10 @@ extension HybridLiteRTLM {
                 let ngram = try create("a no-repeat n-gram config") { litert_lm_no_repeat_ngram_config_create($0) }
                 defer { litert_lm_no_repeat_ngram_config_delete(ngram) }
                 if let v = options.noRepeatNgramSize {
-                    try set("noRepeatNgramSize") { litert_lm_no_repeat_ngram_config_set_no_repeat_ngram_size(ngram, Int32(v)) }
+                    try set("noRepeatNgramSize") { litert_lm_no_repeat_ngram_config_set_no_repeat_ngram_size(ngram, Int32(js: v)) }
                 }
                 if let v = options.noRepeatNgramWindowSize {
-                    try set("noRepeatNgramWindowSize") { litert_lm_no_repeat_ngram_config_set_window_size(ngram, Int32(v)) }
+                    try set("noRepeatNgramWindowSize") { litert_lm_no_repeat_ngram_config_set_window_size(ngram, Int32(js: v)) }
                 }
                 try set("the no-repeat n-gram config") {
                     litert_lm_conversation_optional_args_set_no_repeat_ngram_config(args, ngram)
@@ -419,7 +419,7 @@ extension HybridLiteRTLM {
             if let tokens = options.suppressTokens {
                 let suppress = try create("a suppress-tokens config") { litert_lm_suppress_tokens_config_create($0) }
                 defer { litert_lm_suppress_tokens_config_delete(suppress) }
-                let ids = tokens.map { Int32($0) }
+                let ids = tokens.map { Int32(js: $0) }
                 try set("suppressTokens") {
                     ids.withUnsafeBufferPointer {
                         litert_lm_suppress_tokens_config_set_suppress_tokens(suppress, $0.baseAddress, $0.count)
@@ -435,9 +435,9 @@ extension HybridLiteRTLM {
                 try set("thinking.enabled") {
                     litert_lm_thinking_config_set_enable_thinking(thinkingConfig, thinking.enabled ?? true)
                 }
-                if let budget = thinking.tokenBudget {
-                    try set("thinking.tokenBudget \(Int(budget))") {
-                        litert_lm_thinking_config_set_thinking_token_budget(thinkingConfig, Int32(budget))
+                if let budget = thinking.tokenBudget.map({ Int32(js: $0) }) {
+                    try set("thinking.tokenBudget \(budget)") {
+                        litert_lm_thinking_config_set_thinking_token_budget(thinkingConfig, budget)
                     }
                 }
                 try set("the thinking options") {

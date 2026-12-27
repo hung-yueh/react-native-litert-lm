@@ -8,7 +8,10 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import dev.litert.litertlm.LiteRTLMInitProvider
-import java.lang.IllegalArgumentException
+import com.google.ai.edge.litertlm.Content
+import com.google.ai.edge.litertlm.LoraConfig
+import com.google.ai.edge.litertlm.SamplerConfig
+import com.google.ai.edge.litertlm.ThinkingConfig
 
 @RunWith(RobolectricTestRunner::class)
 class HybridLiteRTLMTest {
@@ -176,68 +179,86 @@ class HybridLiteRTLMTest {
         assertTrue(received.isEmpty())
     }
 
-    // ── Config plumbing: loadModel must land config in engine state ─────────
+    // ── Config plumbing: every load starts from its own config ──────────────
+
+    private val fullConfig = LLMConfig(
+        systemPrompt = "You are terse.",
+        backend = Backend.GPU,
+        maxContextTokens = 8192.0,
+        maxOutputTokens = 512.0,
+        maxTokens = null,
+        temperature = 0.3,
+        topK = 12.0,
+        topP = 0.8,
+        multimodal = null,
+        tools = arrayOf(ToolDefinition("get_weather", "Weather", "{}")),
+        enableSpeculativeDecoding = true,
+        speculativeDecodingMode = null,
+        chatTemplate = "{{ messages }}",
+        enableStructuredOutput = true,
+        thinking = ThinkingOptions(enabled = true, tokenBudget = 128.0),
+        numThreads = null,
+        maxVisionTokensPerImage = null,
+        gpu = null,
+        singleThreadedExecution = null,
+        prefillChunkSize = null,
+        activationDataType = null,
+        loraPath = "/lora/adapter.bin",
+        audioLoraPath = null,
+        loraRank = null,
+        streamToolCalls = null,
+        toolCallChannelName = null,
+        forceLoad = null,
+        exactStats = true,
+    )
 
     @Test
-    fun testLoadModelAppliesConfigBeforeEngineCreation() {
-        val config = LLMConfig(
-            systemPrompt = "You are terse.",
-            backend = Backend.CPU,
-            maxContextTokens = 8192.0,
-            maxOutputTokens = 512.0,
-            maxTokens = null,
-            temperature = 0.3,
-            topK = 12.0,
-            topP = 0.8,
-            multimodal = null,
-            tools = null,
-            enableSpeculativeDecoding = true,
-            speculativeDecodingMode = null,
-            chatTemplate = null,
-            enableStructuredOutput = true,
-            thinking = null,
-            numThreads = null,
-            maxVisionTokensPerImage = null,
-            gpu = null,
-            singleThreadedExecution = null,
-            prefillChunkSize = null,
-            activationDataType = null,
-            loraPath = "/lora/adapter.bin",
-            audioLoraPath = null,
-            loraRank = null,
-            streamToolCalls = null,
-            toolCallChannelName = null,
-            forceLoad = null,
-            exactStats = true,
-        )
-
-        // The model file doesn't exist, so the load rejects — but config is
-        // applied before engine creation and must stick.
-        val promise = bridge.loadModel("/nonexistent/model.litertlm", config)
-        while (!promise.isCompleted) { Thread.sleep(10) }
-        assertNotNull("Load of a nonexistent model should reject", promise.error)
-
-        fun field(name: String): Any? {
-            val f = HybridLiteRTLM::class.java.getDeclaredField(name)
-            f.isAccessible = true
-            return f.get(bridge)
+    fun testALoadKeepsNothingOfTheConfigBeforeIt() {
+        val configField = HybridLiteRTLM::class.java.getDeclaredField("config").apply { isAccessible = true }
+        for (config in listOf(fullConfig, null)) {
+            // The model file doesn't exist, so the load rejects, after taking its config.
+            val promise = bridge.loadModel("/nonexistent/model.litertlm", config)
+            while (!promise.isCompleted) { Thread.sleep(10) }
+            assertNotNull("Load of a nonexistent model should reject", promise.error)
+            assertSame(config, configField.get(bridge))
         }
-        assertEquals("You are terse.", field("systemPrompt"))
-        assertEquals(0.3, field("temperature") as Double, 1e-9)
-        assertEquals(12, field("topK"))
-        assertEquals(0.8, field("topP") as Double, 1e-9)
-        assertEquals(8192, field("maxContextTokens"))
-        assertEquals(512, field("maxOutputTokens"))
-        // enableSpeculativeDecoding = true is the ON mode (speculativeDecodingMode unset)
-        assertEquals(SpeculativeDecodingMode.ON, field("speculativeDecodingMode"))
-        assertEquals(true, field("enableStructuredOutput"))
-        assertEquals("/lora/adapter.bin", field("loraPath"))
-        assertEquals(true, field("exactStats"))
+    }
 
-        // The flag holds for one load: the next one without it turns it off.
-        val second = bridge.loadModel("/nonexistent/model.litertlm", null)
-        while (!second.isCompleted) { Thread.sleep(10) }
-        assertEquals(false, field("exactStats"))
+    @Test
+    fun testConversationConfigTakesTheLoadsSettings() {
+        val sdk = HybridLiteRTLM.conversationConfig(fullConfig)
+        assertEquals(listOf(Content.Text("You are terse.")), sdk.systemInstruction?.contents)
+        assertEquals(SamplerConfig(topK = 12, topP = 0.8, temperature = 0.3), sdk.samplerConfig)
+        assertEquals(512, sdk.maxOutputToken)
+        assertEquals(1, sdk.tools.size)
+        assertEquals("{{ messages }}", sdk.chatTemplate)
+        assertEquals(ThinkingConfig(enableThinking = true, thinkingTokenBudget = 128), sdk.thinkingConfig)
+        assertEquals(LoraConfig("/lora/adapter.bin", null), sdk.loraConfig)
+        assertTrue(sdk.enableResponseFormat)
+
+        val override = HybridLiteRTLM.conversationConfig(fullConfig, systemPromptOverride = "Be kind.")
+        assertEquals(listOf(Content.Text("Be kind.")), override.systemInstruction?.contents)
+    }
+
+    @Test
+    fun testConversationConfigFallsBackToTheDocumentedDefaults() {
+        val sdk = HybridLiteRTLM.conversationConfig(null)
+        assertNull(sdk.systemInstruction)
+        assertEquals(SamplerConfig(topK = 40, topP = 0.95, temperature = 0.7), sdk.samplerConfig)
+        assertEquals(1024, sdk.maxOutputToken)
+        assertTrue(sdk.tools.isEmpty())
+        assertNull(sdk.chatTemplate)
+        assertNull(sdk.thinkingConfig)
+        assertNull(sdk.loraConfig)
+        assertFalse(sdk.enableResponseFormat)
+    }
+
+    @Test
+    fun testLegacyMaxTokensCapsTheReplyOnlyWithoutTheNewFields() {
+        val legacy = fullConfig.copy(maxTokens = 256.0, maxContextTokens = null, maxOutputTokens = null)
+        assertEquals(256, HybridLiteRTLM.conversationConfig(legacy).maxOutputToken)
+        val split = fullConfig.copy(maxTokens = 256.0, maxOutputTokens = null)
+        assertEquals(1024, HybridLiteRTLM.conversationConfig(split).maxOutputToken)
     }
 
     // ── Concurrency smoke: overlapping calls must not crash ─────────────────

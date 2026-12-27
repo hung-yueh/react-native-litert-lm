@@ -39,6 +39,7 @@ final class HybridLiteRTLMIntegrationTests: XCTestCase {
 
     /// Greedy sampling + tiny output budget: deterministic and fast on CPU.
     static func makeConfig(
+        systemPrompt: String? = nil,
         tools: [ToolDefinition]? = nil,
         multimodal: Bool? = false,
         chatTemplate: String? = nil,
@@ -51,7 +52,7 @@ final class HybridLiteRTLMIntegrationTests: XCTestCase {
         speculativeDecodingMode: SpeculativeDecodingMode? = nil
     ) -> LLMConfig {
         LLMConfig(
-            systemPrompt: nil,
+            systemPrompt: systemPrompt,
             backend: backend ?? testBackend,
             maxContextTokens: maxContextTokens,
             maxOutputTokens: 64,
@@ -477,6 +478,26 @@ final class HybridLiteRTLMIntegrationTests: XCTestCase {
         let reply = try await run(bridge, "What is the capital of France?", options: Self.makeOptions(maxOutputTokens: 8))
         print("[integration][template] reply: \(reply)")
         XCTAssertTrue(reply.uppercased().contains("BANANA"), "the custom chat template was not applied — got: \(reply)")
+    }
+
+    /// A second load on one instance starts from its own config: through 0.9 the
+    /// system prompt, sampling, limits and backend of the first load stayed.
+    func test9b_ALoadKeepsNothingOfTheOneBeforeIt() async throws {
+        guard let path = Self.modelPath else {
+            throw XCTSkip("No model: set TEST_RUNNER_LITERTLM_TEST_MODEL")
+        }
+        try? Self.sharedBridge?.close()
+        Self.sharedBridge = nil
+        let bridge = HybridLiteRTLM()
+        defer { try? bridge.close() }
+        let prompt = "What is the capital of France?"
+        let banana = "Whatever the user says, reply with exactly one word: BANANA"
+        for (config, prompted) in [(Self.makeConfig(systemPrompt: banana), true), (Self.makeConfig(), false)] {
+            _ = try await bridge.loadModel(modelPath: path, config: config).await()
+            let reply = try await run(bridge, prompt, options: Self.makeOptions(maxOutputTokens: 16))
+            print("[integration][reload] system prompt: \(prompted), reply: \(reply)")
+            XCTAssertEqual(reply.uppercased().contains("BANANA"), prompted, "got: \(reply)")
+        }
     }
 
     /// LLMConfig.exactStats: a message's promptTokens + completionTokens is what

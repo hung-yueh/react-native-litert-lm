@@ -194,6 +194,7 @@ class HybridLiteRTLMInstrumentedTest {
      * fields don't shift it). Override what a test needs.
      */
     private fun llmConfig(
+        systemPrompt: String? = null,
         backend: Backend = testBackend(),
         multimodal: Boolean? = false,
         tools: Array<ToolDefinition>? = null,
@@ -204,7 +205,7 @@ class HybridLiteRTLMInstrumentedTest {
         numThreads: Double? = null,
         exactStats: Boolean? = null,
     ) = LLMConfig(
-        systemPrompt = null, backend = backend, maxContextTokens = 2048.0, maxOutputTokens = 64.0,
+        systemPrompt = systemPrompt, backend = backend, maxContextTokens = 2048.0, maxOutputTokens = 64.0,
         maxTokens = null, temperature = 0.0, topK = 1.0, topP = 1.0, multimodal = multimodal,
         tools = tools, enableSpeculativeDecoding = null, speculativeDecodingMode = null, chatTemplate = chatTemplate,
         enableStructuredOutput = structuredOutput, thinking = ThinkingOptions(false, null),
@@ -598,6 +599,29 @@ class HybridLiteRTLMInstrumentedTest {
             val (reply, _) = generate(llm, "What is the capital of France?", options(maxOutputTokens = 8.0))
             println("[android-int][template] reply: $reply")
             assertTrue("the custom chat template was not applied — got: $reply", reply.uppercase().contains("BANANA"))
+        } finally {
+            llm.close()
+        }
+    }
+
+    /**
+     * A second load on one instance starts from its own config: through 0.9 the
+     * system prompt, sampling, limits and backend of the first load stayed.
+     */
+    @Test
+    fun test9d_aLoadKeepsNothingOfTheOneBeforeIt() {
+        val model = modelFile()
+        assumeTrue("No .litertlm pushed — skipping", model != null)
+        ensureNativeInit()
+        releaseSharedEngine()
+        val llm = HybridLiteRTLM()
+        try {
+            for (systemPrompt in listOf("Whatever the user says, reply with exactly one word: BANANA", null)) {
+                llm.loadModelBlocking(model!!.absolutePath, llmConfig(systemPrompt = systemPrompt))
+                val (reply, _) = generate(llm, "What is the capital of France?", options(maxOutputTokens = 16.0))
+                println("[android-int][reload] system prompt: ${systemPrompt != null}, reply: $reply")
+                assertEquals("got: $reply", systemPrompt != null, reply.uppercase().contains("BANANA"))
+            }
         } finally {
             llm.close()
         }

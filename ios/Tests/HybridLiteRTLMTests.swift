@@ -618,6 +618,14 @@ class HybridLiteRTLMTests: XCTestCase {
         XCTAssertEqual(bridge.countTokensOnQueue("hello", wait: .seconds(5)), -1)
     }
 
+    func testNumbersFromJSAreHeldToWhatTheEngineTakes() throws {
+        XCTAssertEqual(Int32(js: 12.9), 12)
+        XCTAssertEqual(Int32(js: -1), -1)
+        XCTAssertEqual(Int32(js: .infinity), .max)
+        XCTAssertEqual(Int32(js: -1e300), .min)
+        XCTAssertEqual(Int32(js: .nan), 0)
+    }
+
     /// Run `chunks` through the streaming pipeline: what the callback gets, and the resolved reply.
     private func stream(_ chunks: [String]) async throws -> (streamed: [String], reply: String) {
         var streamed: [String] = []

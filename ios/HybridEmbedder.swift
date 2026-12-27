@@ -114,14 +114,14 @@ public class HybridEmbedder: HybridEmbedderSpec_base, HybridEmbedderSpec_protoco
             func set(_ what: String, _ call: () -> LiteRtLmStatusCode) throws {
                 try LiteRTLMNativeError.check(.load, "Failed to set \(what)", call)
             }
-            if let length = config?.maxInputLength {
-                try set("maxInputLength \(Int(length))") {
-                    litert_lm_embedding_engine_settings_set_max_input_length(settings, Int32(length))
+            if let length = config?.maxInputLength.map({ Int32(js: $0) }) {
+                try set("maxInputLength \(length)") {
+                    litert_lm_embedding_engine_settings_set_max_input_length(settings, length)
                 }
             }
-            if let tokens = config?.visionTokensPerImage {
-                try set("visionTokensPerImage \(Int(tokens))") {
-                    litert_lm_embedding_engine_settings_set_vision_tokens_per_image(settings, Int32(tokens))
+            if let tokens = config?.visionTokensPerImage.map({ Int32(js: $0) }) {
+                try set("visionTokensPerImage \(tokens)") {
+                    litert_lm_embedding_engine_settings_set_vision_tokens_per_image(settings, tokens)
                 }
             }
             if let adt = config?.activationDataType {
@@ -314,15 +314,15 @@ public class HybridEmbedder: HybridEmbedderSpec_base, HybridEmbedderSpec_protoco
             if let normalize = options.normalize {
                 try set("normalize") { litert_lm_embedding_options_set_normalize(opts, normalize) }
             }
-            if let size = options.outputSize {
-                try set("outputSize \(Int(size))") { litert_lm_embedding_options_set_output_size(opts, Int32(size)) }
+            if let size = options.outputSize.map({ Int32(js: $0) }) {
+                try set("outputSize \(size)") { litert_lm_embedding_options_set_output_size(opts, size) }
             }
             if let special = options.insertSpecialTokens {
                 try set("insertSpecialTokens") { litert_lm_embedding_options_set_insert_special_tokens(opts, special) }
             }
-            if let tokens = options.visionTokensPerImage {
-                try set("visionTokensPerImage \(Int(tokens))") {
-                    litert_lm_embedding_options_set_vision_tokens_per_image(opts, Int32(tokens))
+            if let tokens = options.visionTokensPerImage.map({ Int32(js: $0) }) {
+                try set("visionTokensPerImage \(tokens)") {
+                    litert_lm_embedding_options_set_vision_tokens_per_image(opts, tokens)
                 }
             }
         } catch {

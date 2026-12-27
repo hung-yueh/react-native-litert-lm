@@ -152,6 +152,72 @@ class HybridLiteRTLM : HybridLiteRTLMSpec() {
             return name.contains("3n") || name.contains("gemma3")
         }
 
+        /** The SDK's settings for a conversation of a load with [config]. */
+        internal fun conversationConfig(
+            config: LLMConfig?,
+            transcript: List<Message> = emptyList(),
+            systemPromptOverride: String? = null,
+            speculativeDecoding: SpeculativeDecodingMode? = null,
+        ) = ConversationConfig(
+            // Explicit sampler parameters: the GPU backend may fail silently without them.
+            samplerConfig = SamplerConfig(
+                topK = config?.topK?.toInt() ?: 40,
+                topP = config?.topP ?: 0.95,
+                temperature = config?.temperature ?: 0.7,
+            ),
+            systemInstruction = (systemPromptOverride ?: config?.systemPrompt)
+                ?.let { Contents.of(Content.Text(it)) },
+            // Seed with a prior transcript (multi-conversation switching); the
+            // engine re-prefills these on the next message.
+            // Tool exchanges replay as model tool calls and 'tool' responses.
+            initialMessages = transcript.map { it.toSdkMessage() },
+            tools = config?.tools.orEmpty().map { it.toSdkTool() },
+            // The SDK defaults to auto-running tool calls against OpenApiTool.execute()
+            // (a stub, see toSdkTool()). Tool execution belongs to the JS side —
+            // surface the calls instead (see execute()).
+            automaticToolCalling = false,
+            loraConfig = if (config?.loraPath != null || config?.audioLoraPath != null) {
+                LoraConfig(config.loraPath, config.audioLoraPath)
+            } else {
+                null
+            },
+            maxOutputToken = (config?.maxOutputTokens ?: config?.legacyMaxTokens)?.toInt() ?: 1024,
+            // Initializes the LLGuidance constraint provider for per-call
+            // responseFormat (structured output)
+            enableResponseFormat = config?.enableStructuredOutput ?: false,
+            thinkingConfig = config?.thinking?.toSdkThinkingConfig(),
+            // Unset inherits the engine's mode; ON/ADAPTIVE load the drafter lazily.
+            speculativeDecodingConfig = speculativeDecoding.toSdkConfig(),
+            chatTemplate = config?.chatTemplate,
+        )
+
+        /** The deprecated `maxTokens` sets both limits, when neither newer field is set. */
+        private val LLMConfig.legacyMaxTokens: Double?
+            get() = maxTokens.takeIf { maxContextTokens == null && maxOutputTokens == null }
+
+        /**
+         * The SDK's tool() adapter requires a {name, description, parameters}
+         * description JSON — parameters alone makes it throw.
+         */
+        private fun ToolDefinition.toSdkTool(): ToolProvider = tool(object : OpenApiTool {
+            override fun getToolDescriptionJsonString(): String {
+                val params = try {
+                    JSONObject(parametersJson)
+                } catch (e: JSONException) {
+                    Log.e(TAG, "Tool '$name' has unparseable parametersJson — sending empty schema", e)
+                    JSONObject()
+                }
+                return JSONObject()
+                    .put("name", name)
+                    .put("description", description)
+                    .put("parameters", params)
+                    .toString()
+            }
+
+            // Never invoked: automaticToolCalling is disabled.
+            override fun execute(paramsJsonString: String): String = "{}"
+        })
+
         /**
          * Initialize the native library.
          * Must be called from Application.onCreate() to register the HybridObject.
@@ -228,28 +294,12 @@ class HybridLiteRTLM : HybridLiteRTLMSpec() {
      */
     private val contextTokens = AtomicReference<Pair<Conversation, Double>?>(null)
 
-    // Configuration
-    private var backend: Backend = Backend.CPU
-    private var temperature: Double = 0.7
-    private var topK: Int = 40
-    private var topP: Double = 0.95
-    private var maxContextTokens: Int = 4096
-    private var maxOutputTokens: Int = 1024
-    private var enableStructuredOutput: Boolean = false
-    private var sessionThinking: ThinkingOptions? = null
-    private var systemPrompt: String? = null
-    private var tools: Array<ToolDefinition>? = null
-    /** The session's speculative-decoding mode (null: the engine's default). */
-    private var speculativeDecodingMode: SpeculativeDecodingMode? = null
-    /** LLMConfig.exactStats: the live engine is in benchmark mode, so getStats() can read its numbers. */
+    /**
+     * The latest load's config. A setting it leaves out takes its default where
+     * it is used, so no load inherits one from the load before it.
+     */
     @Volatile
-    private var exactStats: Boolean = false
-    private var chatTemplate: String? = null
-    private var numThreads: Int? = null
-    private var maxVisionTokensPerImage: Int? = null
-    private var loraPath: String? = null
-    private var audioLoraPath: String? = null
-    private var activationDataType: ActivationDataType? = null
+    private var config: LLMConfig? = null
 
     /**
      * Encoders the live engine was created with; execute() rejects media parts
@@ -317,62 +367,16 @@ class HybridLiteRTLM : HybridLiteRTLMSpec() {
             // We call internal cleanup that doesn't set isClosed
             cleanupInternal()
 
-            // Apply configuration
-            exactStats = config?.exactStats ?: false
-            if (config != null) {
-                val cfg = config
-                cfg.backend?.let { backend = it }
-                cfg.temperature?.let { temperature = it }
-                cfg.topK?.let { topK = it.toInt() }
-                cfg.topP?.let { topP = it }
-                // New split fields take priority over legacy maxTokens
-                cfg.maxContextTokens?.let { maxContextTokens = it.toInt() }
-                cfg.maxOutputTokens?.let { maxOutputTokens = it.toInt() }
-                // Legacy: if only maxTokens is set, map to both for backward compat
-                if (cfg.maxContextTokens == null && cfg.maxOutputTokens == null) {
-                    cfg.maxTokens?.let {
-                        maxContextTokens = it.toInt()
-                        maxOutputTokens = it.toInt()
-                    }
-                }
-                cfg.systemPrompt?.let { systemPrompt = it }
-                tools = cfg.tools
-                speculativeDecodingMode = speculativeDecodingModeOf(
-                    cfg.speculativeDecodingMode,
-                    cfg.enableSpeculativeDecoding,
-                )
-                chatTemplate = cfg.chatTemplate
-                numThreads = cfg.numThreads?.toInt()
-                maxVisionTokensPerImage = cfg.maxVisionTokensPerImage?.toInt()
-                enableStructuredOutput = cfg.enableStructuredOutput ?: false
-                sessionThinking = cfg.thinking
-                loraPath = cfg.loraPath
-                audioLoraPath = cfg.audioLoraPath
-                // Exposed by the Kotlin SDK since LiteRT-LM 0.18.0.
-                activationDataType = cfg.activationDataType
-                // prefillChunkSize / loraRank / gpu.metalResidencySet /
-                // singleThreadedExecution are iOS-only: the Kotlin SDK does not
-                // expose them (see LLMConfig docs).
-                if (cfg.streamToolCalls == true) {
-                    Log.w(TAG, "streamToolCalls (mid-generation channel streaming) is not " +
-                        "wired on Android yet. Completed tool calls ARE surfaced as typed " +
-                        "toolCall events when generation finishes; only token-by-token " +
-                        "tool-call streaming is iOS-only for now.")
-                }
-            } else {
-                // A load without a config keeps none of the last one's
-                // per-load settings (matching iOS). Sampling, context and the
-                // backend carry over on both platforms.
-                tools = null
-                speculativeDecodingMode = null
-                chatTemplate = null
-                numThreads = null
-                maxVisionTokensPerImage = null
-                enableStructuredOutput = false
-                sessionThinking = null
-                loraPath = null
-                audioLoraPath = null
-                activationDataType = null
+            this.config = config
+            val backend = config?.backend ?: Backend.CPU
+            // prefillChunkSize / loraRank / gpu.metalResidencySet /
+            // singleThreadedExecution are iOS-only: the Kotlin SDK does not
+            // expose them (see LLMConfig docs).
+            if (config?.streamToolCalls == true) {
+                Log.w(TAG, "streamToolCalls (mid-generation channel streaming) is not " +
+                    "wired on Android yet. Completed tool calls ARE surfaced as typed " +
+                    "toolCall events when generation finishes; only token-by-token " +
+                    "tool-call streaming is iOS-only for now.")
             }
 
             // A missing file would otherwise burn through every engine
@@ -430,16 +434,18 @@ class HybridLiteRTLM : HybridLiteRTLMSpec() {
                             backend = mainBackend,
                             visionBackend = visionBackend,
                             audioBackend = audioBackend,
-                            maxNumTokens = maxContextTokens,
+                            maxNumTokens = (config?.maxContextTokens ?: config?.legacyMaxTokens)?.toInt() ?: 4096,
                             cacheDir = cacheDirectory,
-                            activationDataType = activationDataType?.toSdk(),
+                            activationDataType = config?.activationDataType?.toSdk(),
                             // Per engine since LiteRT-LM 0.19 (was a process-wide flag)
-                            speculativeDecodingConfig = speculativeDecodingMode.toSdkConfig(),
+                            speculativeDecodingConfig = speculativeDecodingModeOf(
+                                config?.speculativeDecodingMode, config?.enableSpeculativeDecoding,
+                            ).toSdkConfig(),
                         )
                         // Process-wide SDK flags, set for this creation only.
                         EngineFlags.forEngine(
-                            maxVisionTokensPerImage = maxVisionTokensPerImage,
-                            benchmark = exactStats,
+                            maxVisionTokensPerImage = config?.maxVisionTokensPerImage?.toInt(),
+                            benchmark = config?.exactStats ?: false,
                         ) { Engine(cfg).also { it.initialize() } }
                     } catch (e: Exception) {
                         Log.w(TAG, "Engine creation failed with backend $mainBackend: ${e.message}")
@@ -476,14 +482,11 @@ class HybridLiteRTLM : HybridLiteRTLMSpec() {
                 var eng: Engine? = null
                 for ((index, attempt) in attempts.withIndex()) {
                     if (index == 1) Log.w(TAG, "${backend.name} engine failed — trying the CPU fallbacks")
-                    eng = tryCreateEngine(attempt.main.toSdk(numThreads), attempt.vision?.toSdk(), attempt.audio?.toSdk())
+                    eng = tryCreateEngine(attempt.main.toSdk(config?.numThreads?.toInt()), attempt.vision?.toSdk(), attempt.audio?.toSdk())
                     if (eng != null) {
                         hasVisionEncoder = attempt.vision != null
                         hasAudioEncoder = attempt.audio != null
-                        if (index > 0) {
-                            Log.w(TAG, "Loaded with the fallback: $attempt")
-                            backend = Backend.CPU
-                        }
+                        if (index > 0) Log.w(TAG, "Loaded with the fallback: $attempt")
                         break
                     }
                 }
@@ -915,12 +918,12 @@ class HybridLiteRTLM : HybridLiteRTLMSpec() {
 
     /**
      * The engine's numbers for the message that just finished on [conversation].
-     * Null without exactStats (an engine not in benchmark mode throws instead of
+     * Null without LLMConfig.exactStats (an engine not in benchmark mode throws instead of
      * answering) or if the engine can't say: the message's stats are then estimated.
      */
     @OptIn(ExperimentalApi::class)
     private fun engineStats(conversation: Conversation): BenchmarkInfo? {
-        if (!exactStats) return null
+        if (config?.exactStats != true) return null
         return try {
             conversation.getBenchmarkInfo()
         } catch (e: Exception) {
@@ -1001,74 +1004,9 @@ class HybridLiteRTLM : HybridLiteRTLMSpec() {
         transcript: List<Message> = emptyList(),
         systemPromptOverride: String? = null,
         speculativeDecoding: SpeculativeDecodingMode? = null,
-    ): Conversation {
-        // Map tools. The SDK's tool() adapter requires a {name, description,
-        // parameters} description JSON — parameters alone makes it throw, and
-        // the old `as ToolProvider` cast of an OpenApiTool always threw
-        // ClassCastException (OpenApiTool is an interface, ToolProvider an
-        // unrelated abstract class).
-        val lmTools: List<ToolProvider>? = tools?.map { toolDef ->
-            val apiTool = object : OpenApiTool {
-                override fun getToolDescriptionJsonString(): String {
-                    val params = try {
-                        JSONObject(toolDef.parametersJson)
-                    } catch (e: JSONException) {
-                        Log.e(TAG, "Tool '${toolDef.name}' has unparseable parametersJson — sending empty schema", e)
-                        JSONObject()
-                    }
-                    return JSONObject()
-                        .put("name", toolDef.name)
-                        .put("description", toolDef.description)
-                        .put("parameters", params)
-                        .toString()
-                }
-                override fun execute(paramsJsonString: String): String {
-                    // Never invoked: automaticToolCalling is disabled — tool
-                    // execution happens on the JS side.
-                    return "{}"
-                }
-            }
-            tool(apiTool)
-        }
-
-        // Create conversation with explicit SamplerConfig (required by Gallery pattern).
-        // GPU backend may fail silently without proper sampler params.
-        val convConfig = ConversationConfig(
-            samplerConfig = SamplerConfig(
-                topK = topK,
-                topP = topP.toDouble(),
-                temperature = temperature.toDouble(),
-            ),
-            systemInstruction = (systemPromptOverride ?: systemPrompt)
-                ?.let { Contents.of(Content.Text(it)) },
-            // Seed with a prior transcript (multi-conversation switching); the
-            // engine re-prefills these on the next message.
-            // Tool exchanges replay as model tool calls and 'tool' responses.
-            initialMessages = transcript.map { it.toSdkMessage() },
-            tools = lmTools ?: emptyList(),
-            // The SDK defaults to auto-running tool calls against OpenApiTool.execute()
-            // (a stub here). Tool execution belongs to the JS side — surface the
-            // calls instead (see execute()).
-            automaticToolCalling = false,
-            loraConfig = if (loraPath != null || audioLoraPath != null) {
-                LoraConfig(loraPath, audioLoraPath)
-            } else {
-                null
-            },
-            // Available since LiteRT-LM 0.15.0 (previously iOS-only)
-            maxOutputToken = maxOutputTokens,
-            // Initializes the LLGuidance constraint provider for per-call
-            // responseFormat (structured output)
-            enableResponseFormat = enableStructuredOutput,
-            thinkingConfig = sessionThinking?.toSdkThinkingConfig(),
-            // Unset inherits the engine's mode; ON/ADAPTIVE load the drafter lazily.
-            speculativeDecodingConfig = speculativeDecoding.toSdkConfig(),
-            chatTemplate = chatTemplate,
-        )
-        return engine.createConversation(convConfig)
-    }
-
-
+    ): Conversation = engine.createConversation(
+        conversationConfig(config, transcript, systemPromptOverride, speculativeDecoding),
+    )
 
     override fun sendMultimodalMessage(parts: Array<MultimodalPart>): Promise<String> {
         return execute(parts = parts, onToken = null, options = null)
@@ -1136,6 +1074,12 @@ class HybridLiteRTLM : HybridLiteRTLMSpec() {
         val target = stateLock.withLock { conversation }
 
         return Promise.parallel {
+            if ((options?.responseSchema != null || options?.responseRegex != null) && config?.enableStructuredOutput != true) {
+                throw LiteRTLMNativeException(
+                    "execute", "FAILED_PRECONDITION", "INVALID_CONFIG",
+                    "responseSchema/responseRegex require enableStructuredOutput: true in the loadModel() config.",
+                )
+            }
             // A tool-result message is a 'tool' turn: results only, each naming its tool.
             val toolResults = preprocessed.filter { it.type == PartType.TOOLRESULT }
             if (toolResults.isNotEmpty()) {
@@ -1244,12 +1188,6 @@ class HybridLiteRTLM : HybridLiteRTLMSpec() {
                 // over regex, mirroring iOS.
                 val responseFormat = options?.responseSchema?.let { ResponseFormat.json(it) }
                     ?: options?.responseRegex?.let { ResponseFormat.regex(it) }
-                if (responseFormat != null && !enableStructuredOutput) {
-                    throw LiteRTLMNativeException(
-                        "execute", "FAILED_PRECONDITION", "INVALID_CONFIG",
-                        "responseSchema/responseRegex require enableStructuredOutput: true in the loadModel() config.",
-                    )
-                }
 
                 // v0.15: per-turn generation controls
                 val repetitionPenaltyConfig = if (

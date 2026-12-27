@@ -53,6 +53,15 @@ extension SpeculativeDecodingMode {
     }
 }
 
+extension Int32 {
+    /// A JS number as the engine takes it: rounded toward zero, held to the Int32
+    /// range, and NaN as 0, as Kotlin's toInt() does. `Int32(_:)` would crash the
+    /// app for `Infinity`, NaN and anything out of range.
+    init(js value: Double) {
+        self = value.isNaN ? 0 : Int32(Swift.max(Double(Int32.min), Swift.min(Double(Int32.max), value)))
+    }
+}
+
 /// `withCString` for an optional string: `nil` passes a NULL pointer.
 func withOptionalCString<R>(_ string: String?, _ body: (UnsafePointer<CChar>?) -> R) -> R {
     if let string = string { return string.withCString { body($0) } }
