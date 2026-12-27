@@ -655,7 +655,7 @@ Multi-tier suite that runs on CI without a device. From a fresh clone, run `npm 
 - **Android (Robolectric):** `cd example/android && ./gradlew :react-native-litert-lm:testDebugUnitTest` — covers path-traversal/HTTPS guards, memory telemetry, and error paths. Requires a JDK 25+ test launcher (the litertlm-android AAR is built for Java 25); Gradle picks one up via toolchain auto-detection, or set `org.gradle.java.installations.paths`.
 - **iOS (XCTest):** the example's `withLibraryTestSpecs` config plugin adds the library's test spec to the generated Podfile, so after `cd example && npx expo prebuild`, run `cd example/ios && xcodebuild test -workspace LLMTest.xcworkspace -scheme react-native-litert-lm-Unit-Tests -destination 'platform=iOS Simulator,name=iPhone 17'`.
 
-The Jest tier also includes a **config-parity contract test** (every `LLMConfig` key must be forwarded by `useModel` or explicitly excluded) and a **device-baseline guardrail** that validates the memory cost model against peak-RSS numbers recorded in [`scripts/memory-baseline.json`](scripts/memory-baseline.json).
+The Jest tier also includes a **device-baseline guardrail** that validates the memory cost model against peak-RSS numbers recorded in [`scripts/memory-baseline.json`](scripts/memory-baseline.json).
 
 ### Real-inference integration suites (opt-in)
 

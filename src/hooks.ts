@@ -11,6 +11,17 @@ import { extractFileName } from "./core/modelPath";
 import type { ModelInfo } from "./core/modelInfo";
 import { LiteRTLMError, type LiteRTLMErrorCode } from "./core/errors";
 
+/**
+ * `value`, as the same object for as long as its contents stay the same.
+ * Callers usually pass their config inline, a new object on every render, and
+ * a new config loads the model again.
+ */
+function useStable<T extends object>(value: T): T {
+  const contents = JSON.stringify(value);
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- `contents` stands for `value`
+  return useMemo(() => value, [contents]);
+}
+
 export interface UseModelConfig extends LLMConfig {
   autoLoad?: boolean;
   /**
@@ -111,111 +122,14 @@ export function useModel(
   const [memoryWarning, setMemoryWarning] =
     useState<MemoryWarningLevel | null>(null);
 
-  // Destructure config into primitive values for stable dependency arrays.
-  // This prevents infinite re-render loops when consumers pass inline config
-  // objects (e.g. useModel(url, { backend: 'cpu' })) without useMemo.
-  const autoLoad = config?.autoLoad ?? true;
-  const sha256 = config?.sha256;
-  const enableMemoryTracking = config?.enableMemoryTracking ?? false;
-  const maxMemorySnapshots = config?.maxMemorySnapshots ?? 256;
-  const backend = config?.backend;
-  const systemPrompt = config?.systemPrompt;
-  const maxTokens = config?.maxTokens;
-  const maxContextTokens = config?.maxContextTokens;
-  const maxOutputTokens = config?.maxOutputTokens;
-  const temperature = config?.temperature;
-  const topK = config?.topK;
-  const topP = config?.topP;
-  const multimodal = config?.multimodal;
-  const tools = config?.tools;
-  const enableSpeculativeDecoding = config?.enableSpeculativeDecoding;
-  const speculativeDecodingMode = config?.speculativeDecodingMode;
-  const enableStructuredOutput = config?.enableStructuredOutput;
-  const streamToolCalls = config?.streamToolCalls;
-  const toolCallChannelName = config?.toolCallChannelName;
-  const numThreads = config?.numThreads;
-  const prefillChunkSize = config?.prefillChunkSize;
-  const activationDataType = config?.activationDataType;
-  const loraPath = config?.loraPath;
-  const audioLoraPath = config?.audioLoraPath;
-  const loraRank = config?.loraRank;
-  const forceLoad = config?.forceLoad;
-  const exactStats = config?.exactStats;
-  const thinking = config?.thinking;
-  const chatTemplate = config?.chatTemplate;
-  const maxVisionTokensPerImage = config?.maxVisionTokensPerImage;
-  const metalResidencySet = config?.gpu?.metalResidencySet;
-  const singleThreadedExecution = config?.singleThreadedExecution;
-  const toolsKey = tools ? JSON.stringify(tools) : undefined;
-  const thinkingKey = thinking ? JSON.stringify(thinking) : undefined;
-
-  // Build a stable config object from the destructured primitives
-  const nativeConfig = useMemo<LLMConfig>(
-    () => ({
-      ...(backend !== undefined && { backend }),
-      ...(systemPrompt !== undefined && { systemPrompt }),
-      ...(maxTokens !== undefined && { maxTokens }),
-      ...(maxContextTokens !== undefined && { maxContextTokens }),
-      ...(maxOutputTokens !== undefined && { maxOutputTokens }),
-      ...(temperature !== undefined && { temperature }),
-      ...(topK !== undefined && { topK }),
-      ...(topP !== undefined && { topP }),
-      ...(multimodal !== undefined && { multimodal }),
-      ...(tools !== undefined && { tools }),
-      ...(enableSpeculativeDecoding !== undefined && {
-        enableSpeculativeDecoding,
-      }),
-      ...(speculativeDecodingMode !== undefined && { speculativeDecodingMode }),
-      ...(enableStructuredOutput !== undefined && { enableStructuredOutput }),
-      ...(streamToolCalls !== undefined && { streamToolCalls }),
-      ...(toolCallChannelName !== undefined && { toolCallChannelName }),
-      ...(numThreads !== undefined && { numThreads }),
-      ...(prefillChunkSize !== undefined && { prefillChunkSize }),
-      ...(activationDataType !== undefined && { activationDataType }),
-      ...(loraPath !== undefined && { loraPath }),
-      ...(audioLoraPath !== undefined && { audioLoraPath }),
-      ...(loraRank !== undefined && { loraRank }),
-      ...(forceLoad !== undefined && { forceLoad }),
-      ...(exactStats !== undefined && { exactStats }),
-      ...(thinking !== undefined && { thinking }),
-      ...(chatTemplate !== undefined && { chatTemplate }),
-      ...(maxVisionTokensPerImage !== undefined && { maxVisionTokensPerImage }),
-      ...(metalResidencySet !== undefined && { gpu: { metalResidencySet } }),
-      ...(singleThreadedExecution !== undefined && { singleThreadedExecution }),
-    }),
-    // `tools`/`thinking` are tracked via their serialized keys so inline objects stay stable.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [
-      backend,
-      systemPrompt,
-      maxTokens,
-      maxContextTokens,
-      maxOutputTokens,
-      temperature,
-      topK,
-      topP,
-      multimodal,
-      toolsKey,
-      enableSpeculativeDecoding,
-      speculativeDecodingMode,
-      enableStructuredOutput,
-      streamToolCalls,
-      toolCallChannelName,
-      numThreads,
-      prefillChunkSize,
-      activationDataType,
-      loraPath,
-      audioLoraPath,
-      loraRank,
-      forceLoad,
-      exactStats,
-      thinkingKey,
-      chatTemplate,
-      maxVisionTokensPerImage,
-      metalResidencySet,
-      singleThreadedExecution,
-    ],
-  );
+  const {
+    autoLoad = true,
+    sha256,
+    enableMemoryTracking = false,
+    maxMemorySnapshots = 256,
+    ...loadConfig
+  } = config ?? {};
+  const nativeConfig = useStable<LLMConfig>(loadConfig);
 
   /**
    * Refresh memory summary from the tracker's native buffer.
@@ -416,28 +330,8 @@ export function useEmbedder(pathOrUrl: string, config?: UseEmbedderConfig): UseE
   const [errorCode, setErrorCode] = useState<LiteRTLMErrorCode | null>(null);
   const [modelInfo, setModelInfo] = useState<ModelInfo | null>(null);
 
-  // Primitives keep the config stable across renders with inline objects.
-  const autoLoad = config?.autoLoad ?? true;
-  const sha256 = config?.sha256;
-  const backend = config?.backend;
-  const visionBackend = config?.visionBackend;
-  const audioBackend = config?.audioBackend;
-  const maxInputLength = config?.maxInputLength;
-  const visionTokensPerImage = config?.visionTokensPerImage;
-  const activationDataType = config?.activationDataType;
-  const forceLoad = config?.forceLoad;
-  const embedderConfig = useMemo<EmbedderConfig>(
-    () => ({
-      ...(backend !== undefined && { backend }),
-      ...(visionBackend !== undefined && { visionBackend }),
-      ...(audioBackend !== undefined && { audioBackend }),
-      ...(maxInputLength !== undefined && { maxInputLength }),
-      ...(visionTokensPerImage !== undefined && { visionTokensPerImage }),
-      ...(activationDataType !== undefined && { activationDataType }),
-      ...(forceLoad !== undefined && { forceLoad }),
-    }),
-    [backend, visionBackend, audioBackend, maxInputLength, visionTokensPerImage, activationDataType, forceLoad],
-  );
+  const { autoLoad = true, sha256, ...loadConfig } = config ?? {};
+  const embedderConfig = useStable<EmbedderConfig>(loadConfig);
 
   // As in useModel: a load that finds this moved was overtaken
   const latestLoad = useRef(0);

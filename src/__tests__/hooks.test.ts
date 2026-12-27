@@ -2,6 +2,7 @@
 (global as any).IS_REACT_ACT_ENVIRONMENT = true;
 
 import { useModel } from '../hooks';
+import type { LLMConfig } from '../specs/LiteRTLM.nitro';
 import { mockLiteRTLM, mockModelStore } from '../__mocks__/react-native-nitro-modules';
 import TestRenderer from 'react-test-renderer';
 import React from 'react';
@@ -249,39 +250,48 @@ describe('useModel React Hook Unit Tests', () => {
     });
   });
 
-  it('should forward streamToolCalls and tuning knobs to loadModel', async () => {
-    let hookResult: any;
-
-    await TestRenderer.act(async () => {
-      hookResult = renderHook(() => useModel('https://example.com/model.litertlm', {
-        autoLoad: true,
-        streamToolCalls: true,
-        toolCallChannelName: 'my_tool_call',
-        numThreads: 4,
-        prefillChunkSize: 256,
-        activationDataType: 'f16',
-        loraPath: '/lora/adapter.bin',
-        audioLoraPath: '/lora/audio.bin',
-        loraRank: 16,
-        forceLoad: true,
-        exactStats: true,
-      }));
-    });
-
-    expect(mockLiteRTLM.loadModel).toHaveBeenCalled();
-    const config = mockLiteRTLM.loadModel.mock.calls[0][1];
-    expect(config).toMatchObject({
-      streamToolCalls: true,
-      toolCallChannelName: 'my_tool_call',
+  it('should forward every load setting, and none of its own options', async () => {
+    // `Required`: a setting added to LLMConfig has to be added here to compile
+    const settings: Required<Omit<LLMConfig, 'maxTokens' | 'enableSpeculativeDecoding'>> = {
+      systemPrompt: 'Be brief.',
+      backend: 'gpu',
+      maxContextTokens: 8192,
+      maxOutputTokens: 2048,
+      temperature: 0.5,
+      topK: 20,
+      topP: 0.9,
+      multimodal: false,
+      tools: [{ name: 't', description: 'd', parametersJson: '{}' }],
+      speculativeDecodingMode: 'off',
+      chatTemplate: '{{ messages }}',
+      enableStructuredOutput: true,
+      thinking: { enabled: true, tokenBudget: 64 },
       numThreads: 4,
+      maxVisionTokensPerImage: 280,
+      gpu: { metalResidencySet: true },
+      singleThreadedExecution: false,
       prefillChunkSize: 256,
       activationDataType: 'f16',
       loraPath: '/lora/adapter.bin',
       audioLoraPath: '/lora/audio.bin',
       loraRank: 16,
+      streamToolCalls: true,
+      toolCallChannelName: 'my_tool_call',
       forceLoad: true,
       exactStats: true,
+    };
+
+    await TestRenderer.act(async () => {
+      renderHook(() => useModel('https://example.com/model.litertlm', {
+        ...settings,
+        autoLoad: true,
+        sha256: 'cd'.repeat(32),
+        enableMemoryTracking: true,
+        maxMemorySnapshots: 8,
+      }));
     });
+
+    expect(mockLiteRTLM.loadModel.mock.calls[0][1]).toEqual(settings);
   });
 
   it('should pass legacy maxTokens through when new fields are not set', async () => {
@@ -383,8 +393,7 @@ describe('useModel lifecycle races', () => {
     await TestRenderer.act(async () => {
       hookResult = renderHook(
         (props: { tick: number }) => {
-          // Inline object + inline tools array on every render — the hook's
-          // primitive destructuring / toolsKey must keep this stable.
+          // A new config object, with a new tools array, on every render
           void props.tick;
           return useModel('https://example.com/model.litertlm', {
             autoLoad: true,
