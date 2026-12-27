@@ -136,8 +136,7 @@ function Chat() {
     { backend: "cpu", systemPrompt: "You are a helpful assistant.", enableMemoryTracking: true },
   );
 
-  if (error) return <Text>{error}</Text>;
-  if (!isReady) return <Text>Loading… {Math.round(downloadProgress * 100)}%</Text>;
+  if (!model || !isReady) return <Text>{error ?? `Loading… ${Math.round(downloadProgress * 100)}%`}</Text>;
 
   const ask = async () => console.log(await model.execute([{ type: "text", text: "Hello!" }]));
   return <Button title="Generate" onPress={ask} />;

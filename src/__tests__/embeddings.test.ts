@@ -339,6 +339,11 @@ describe("useEmbedder", () => {
     expect(mockEmbedder.close).toHaveBeenCalled();
   });
 
+  it("hands out its embedder without waiting for a load", () => {
+    const { result } = renderHook(() => useEmbedder("/m/egemma.litertlm", { autoLoad: false }));
+    expect(result.current.embedder).not.toBeNull();
+  });
+
   it("passes its sha256 to the download", async () => {
     renderHook(() => useEmbedder("https://example.com/egemma.litertlm", { sha256: "EF".repeat(32) }));
     await TestRenderer.act(async () => {

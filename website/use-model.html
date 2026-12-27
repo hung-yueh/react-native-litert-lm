@@ -96,9 +96,8 @@ function Chat() {
     enableMemoryTracking: true,
   });
 
-  if (error) return &lt;Text&gt;{error}&lt;/Text&gt;;
   if (!isReady)
-    return &lt;Text&gt;Loading… {Math.round(downloadProgress * 100)}%&lt;/Text&gt;;
+    return &lt;Text&gt;{error ?? `Loading… ${Math.round(downloadProgress * 100)}%`}&lt;/Text&gt;;
 
   const ask = async () =&gt; {
     const reply = await generate("Hello!"); // or model.execute(...) for streaming
@@ -194,12 +193,12 @@ function Chat() {
         <tr>
           <td><code>error</code></td>
           <td><code>string | null</code></td>
-          <td>Last load or generation error message, or <code>null</code>.</td>
+          <td>Why the last load or <code>generate()</code> failed, or <code>null</code>. Starting another clears it. A cancelled <code>generate()</code> rejects without setting it.</td>
         </tr>
         <tr>
           <td><code>errorCode</code></td>
           <td><code>LiteRTLMErrorCode | null</code></td>
-          <td>Typed code of the last load or <code>generate()</code> failure, e.g. <code>'MEMORY_ESTIMATE_EXCEEDED'</code>, <code>'MODEL_TYPE_MISMATCH'</code>, <code>'INVALID_INPUT'</code> — see <a href="memory.html#error-codes">error codes</a>. <code>null</code> when there is none, or the error was untyped. Cleared when a load starts.</td>
+          <td>Typed code of the last load or <code>generate()</code> failure, e.g. <code>'MEMORY_ESTIMATE_EXCEEDED'</code>, <code>'MODEL_TYPE_MISMATCH'</code>, <code>'INVALID_INPUT'</code> — see <a href="memory.html#error-codes">error codes</a>. <code>null</code> when there is none, or the error was untyped.</td>
         </tr>
         <tr>
           <td><code>modelInfo</code></td>
@@ -219,12 +218,17 @@ function Chat() {
         <tr>
           <td><code>deleteModel</code></td>
           <td><code>(fileName?: string) =&gt; Promise&lt;void&gt;</code></td>
-          <td>Delete the model file from the cache. If no <code>fileName</code> is provided, derives it from the URL/path passed to <code>useModel</code>.</td>
+          <td>Delete a model file from the cache. Without a <code>fileName</code>, deletes the hook's own model (named by the URL or path passed to <code>useModel</code>), after freeing its engine.</td>
         </tr>
         <tr>
           <td><code>load</code></td>
           <td><code>() =&gt; Promise&lt;void&gt;</code></td>
-          <td>Download (if needed) and load the model manually — for <code>autoLoad: false</code> or retrying after an error.</td>
+          <td>Download (if needed) and load the model manually — for <code>autoLoad: false</code>, after <code>unload()</code>, or retrying after an error.</td>
+        </tr>
+        <tr>
+          <td><code>unload</code></td>
+          <td><code>() =&gt; Promise&lt;void&gt;</code></td>
+          <td>Free the engine and its memory, for example while the app is in the background or memory is low. The file stays, and <code>load()</code> loads it again. Use this rather than <code>model.unload()</code>, which the hook doesn't notice.</td>
         </tr>
         <tr>
           <td><code>memoryTracker</code></td>
@@ -272,28 +276,28 @@ function Chat() {
       starting another.
     </li>
     <li>
-      <strong>Inline config objects are safe.</strong> The config is
-      destructured into primitives for stable dependency arrays
-      (<code>tools</code> and <code>thinking</code> are tracked via
-      <code>JSON.stringify</code> keys), so passing a fresh object literal on
-      every render does not cause reload loops.
+      <strong>Inline config objects are safe.</strong> The config is compared
+      by its contents, so passing a fresh object literal on every render does
+      not cause reload loops.
     </li>
     <li>
       <strong><code>generate()</code> before ready throws.</strong> Calling it
       while <code>isReady</code> is false throws
       <code>Error("Model not ready")</code>. On failure it sets
-      <code>error</code> and <code>errorCode</code>, and rethrows.
+      <code>error</code> and <code>errorCode</code>, and rethrows. The model
+      stays ready, so show a failed load by <code>!isReady</code> and
+      <code>error</code> together.
     </li>
     <li>
       <strong>A failed load</strong> sets <code>error</code> and
-      <code>errorCode</code> instead of throwing; <code>load()</code> clears
-      both when it starts again.
+      <code>errorCode</code> instead of throwing; the next
+      <code>load()</code> or <code>generate()</code> clears both.
     </li>
     <li>
       <strong><code>deleteModel()</code> derives the filename from the URL</strong>
-      when called without an argument, deletes through
-      <code>ModelRegistry.deleteFile</code>, and resets <code>isReady</code>
-      and <code>downloadProgress</code>.
+      when called without an argument, and unloads the model first: the engine
+      keeps its file open, so the space comes back only once it is freed.
+      Deleting another file leaves the hook's model ready.
     </li>
     <li>
       <strong>After each successful load</strong>, <code>modelInfo</code> is
@@ -346,8 +350,7 @@ function Chat() {
 
 if (errorCode === "MEMORY_ESTIMATE_EXCEEDED") return &lt;PickSmallerModel /&gt;;
 if (errorCode === "MODEL_TYPE_MISMATCH") return &lt;Text&gt;This is an embedding model.&lt;/Text&gt;;
-if (error) return &lt;Text&gt;{error}&lt;/Text&gt;;
-if (!isReady) return &lt;Spinner /&gt;;
+if (!isReady) return error ? &lt;Text&gt;{error}&lt;/Text&gt; : &lt;Spinner /&gt;;
 
 // What the bundle declared about itself
 const canSendImages = modelInfo?.modalities.vision ?? false;

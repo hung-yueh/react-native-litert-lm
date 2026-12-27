@@ -140,6 +140,7 @@ function Main() {
     errorCode,
     modelInfo,
     load,
+    unload: unloadModel,
     deleteModel,
     memorySummary,
     memoryEstimate,
@@ -264,11 +265,11 @@ function Main() {
 
   const unload = useCallback(async () => {
     try {
-      await model?.unload();
+      await unloadModel();
       setChat([]);
       refreshUsage();
     } catch {}
-  }, [model, refreshUsage]);
+  }, [unloadModel, refreshUsage]);
 
   const onScroll = useCallback(
     (e: NativeSyntheticEvent<NativeScrollEvent>) => {

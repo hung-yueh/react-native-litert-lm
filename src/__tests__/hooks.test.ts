@@ -546,6 +546,68 @@ describe('useModel lifecycle races', () => {
     expect(hookResult.result.current.isReady).toBe(false);
   });
 
+  it('hands out its instance and tracker without waiting for a load', () => {
+    const { result } = renderHook(() => useModel('/models/a.litertlm', { autoLoad: false, enableMemoryTracking: true }));
+    expect(result.current.model).not.toBeNull();
+    expect(result.current.memoryTracker).not.toBeNull();
+  });
+
+  /** useModel() with its model loaded */
+  async function ready() {
+    let hookResult: any;
+    await TestRenderer.act(async () => {
+      hookResult = renderHook(() => useModel('/models/a.litertlm'));
+    });
+    expect(hookResult.result.current.isReady).toBe(true);
+    return hookResult.result as { current: ReturnType<typeof useModel> };
+  }
+
+  it("a cancelled generate() isn't an error, and the next one clears a failure", async () => {
+    const result = await ready();
+    const generate = async (failure?: string) => {
+      if (failure) mockLiteRTLM.execute.mockImplementationOnce(() => Promise.reject(new Error(failure)));
+      await TestRenderer.act(async () => { await result.current.generate('hi').catch(() => {}); });
+    };
+    await generate('[LiteRTLM:execute:CANCELLED] The conversation was reset');
+    expect(result.current).toMatchObject({ error: null, errorCode: null });
+    await generate('[LiteRTLM:execute:INTERNAL] Task failed');
+    expect(result.current).toMatchObject({ error: 'Task failed', errorCode: 'INFERENCE_FAILED' });
+    await generate();
+    expect(result.current).toMatchObject({ error: null, errorCode: null });
+  });
+
+  it('reset() refreshes the memory forecast', async () => {
+    const result = await ready();
+    mockModelStore.getFileSizeBytes.mockReturnValueOnce(1000);
+    mockLiteRTLM.getMemoryUsage.mockReturnValueOnce({ ...mockLiteRTLM.getMemoryUsage(), availableMemoryBytes: 8e9 });
+    mockLiteRTLM.getContextTokenCount.mockReturnValueOnce(4000);
+    await TestRenderer.act(async () => { await result.current.load(); });
+    expect(result.current.memoryForecast?.nearingLimit).toBe(true);
+    mockLiteRTLM.getContextTokenCount.mockReturnValueOnce(0);
+    TestRenderer.act(() => result.current.reset());
+    expect(result.current.memoryForecast?.nearingLimit).toBe(false);
+  });
+
+  it('unload() frees the engine and leaves the hook ready to load again', async () => {
+    const result = await ready();
+    await TestRenderer.act(async () => { await result.current.unload(); });
+    expect(mockLiteRTLM.unload).toHaveBeenCalledTimes(1);
+    expect(result.current).toMatchObject({ isReady: false, modelInfo: null, downloadProgress: 0, error: null });
+    await TestRenderer.act(async () => { await result.current.load(); });
+    expect(result.current.isReady).toBe(true);
+  });
+
+  it('is not ready any more once Android frees the engine under memory pressure', async () => {
+    const result = await ready();
+    const warn = mockLiteRTLM.setMemoryWarningCallback.mock.lastCall![0];
+    mockLiteRTLM.isReady.mockReturnValueOnce(true);
+    TestRenderer.act(() => warn('moderate'));
+    expect(result.current).toMatchObject({ isReady: true, memoryWarning: 'moderate' });
+    mockLiteRTLM.isReady.mockReturnValueOnce(false);
+    TestRenderer.act(() => warn('critical'));
+    expect(result.current).toMatchObject({ isReady: false, memoryWarning: 'critical' });
+  });
+
   it("deleteModel() of another file leaves the hook's model ready", async () => {
     let hookResult: any;
     await TestRenderer.act(async () => {

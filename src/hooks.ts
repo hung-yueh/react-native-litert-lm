@@ -49,10 +49,14 @@ export interface UseModelResult {
   isReady: boolean;
   isGenerating: boolean;
   downloadProgress: number;
+  /**
+   * Why the last load or generate() failed (null if it didn't). Starting
+   * another clears it; a cancelled generate() doesn't set it.
+   */
   error: string | null;
   /**
-   * Typed code of the last load/generate failure (null if none or untyped),
-   * e.g. `'MEMORY_ESTIMATE_EXCEEDED'`, `'MODEL_TYPE_MISMATCH'`, `'INVALID_INPUT'`.
+   * Typed code of `error` (null if there is none, or it is untyped), e.g.
+   * `'MEMORY_ESTIMATE_EXCEEDED'`, `'MODEL_TYPE_MISMATCH'`, `'INVALID_INPUT'`.
    */
   errorCode: LiteRTLMErrorCode | null;
   /**
@@ -68,6 +72,8 @@ export interface UseModelResult {
    */
   deleteModel: (fileName?: string) => Promise<void>;
   load: () => Promise<void>;
+  /** Free the engine and its memory. The file stays, and load() loads it again. */
+  unload: () => Promise<void>;
   /**
    * Memory tracker instance (available when enableMemoryTracking is true).
    * Uses native ArrayBuffers allocated via `NitroModules.createNativeArrayBuffer()`
@@ -102,6 +108,8 @@ export function useModel(
   config?: UseModelConfig,
 ): UseModelResult {
   const modelRef = useRef<LiteRTLMInstance | null>(null);
+  // What modelRef holds, as state: handing the instance out takes a render
+  const [model, setModel] = useState<LiteRTLMInstance | null>(null);
   // generate() calls running or waiting their turn (the instance runs one at
   // a time): isGenerating stays true until the last of them ends
   const pendingGenerations = useRef(0);
@@ -140,7 +148,7 @@ export function useModel(
     }
   }, []);
 
-  // Moved by each load, by deleteModel() and when the instance closes: a load
+  // Moved by each load, by unload() and when the instance closes: a load
   // that finds it moved was overtaken, and its outcome is not this hook's any more
   const latestLoad = useRef(0);
 
@@ -150,6 +158,7 @@ export function useModel(
       enableMemoryTracking,
       maxMemorySnapshots,
     });
+    setModel(modelRef.current);
 
     // Reset ready state — the new instance has no model loaded yet.
     // This prevents stale isReady=true after Fast Refresh (which
@@ -175,32 +184,34 @@ export function useModel(
     setErrorCode(null);
     setDownloadProgress(0);
 
+    const llm = modelRef.current;
+    if (!llm) return;
     try {
-      if (modelRef.current) {
-        // Delegate URL handling + download to the factory's loadModel,
-        // passing our progress setter as the callback (eliminates
-        // duplicate download logic that was previously in this hook).
-        await modelRef.current.loadModel(pathOrUrl, nativeConfig, {
-          sha256,
-          onProgress: (progress) => {
-            if (!overtaken()) setDownloadProgress(progress);
-          },
+      // Delegate URL handling + download to the factory's loadModel,
+      // passing our progress setter as the callback (eliminates
+      // duplicate download logic that was previously in this hook).
+      await llm.loadModel(pathOrUrl, nativeConfig, {
+        sha256,
+        onProgress: (progress) => {
+          if (!overtaken()) setDownloadProgress(progress);
+        },
+      });
+      if (overtaken()) return;
+      // Surface bundle + memory intel and subscribe to OS pressure warnings
+      setModelInfo(llm.getModelInfo());
+      setMemoryWarning(null);
+      setMemoryEstimate(llm.estimateMemory());
+      setMemoryForecast(llm.getMemoryForecast());
+      try {
+        llm.setMemoryWarningCallback((level) => {
+          setMemoryWarning(level);
+          // On critical, Android has already freed the engine
+          if (!llm.isReady()) setIsReady(false);
         });
-        if (overtaken()) return;
-        // Surface bundle + memory intel and subscribe to OS pressure warnings
-        setModelInfo(modelRef.current.getModelInfo());
-        setMemoryWarning(null);
-        setMemoryEstimate(modelRef.current.estimateMemory());
-        setMemoryForecast(modelRef.current.getMemoryForecast());
-        try {
-          modelRef.current.setMemoryWarningCallback((level) => {
-            setMemoryWarning(level);
-          });
-        } catch {
-          // Non-critical — older native builds may not support warnings
-        }
-        setIsReady(true);
+      } catch {
+        // Non-critical — older native builds may not support warnings
       }
+      setIsReady(true);
     } catch (e: any) {
       if (overtaken()) return;
       setError(e.message || "Failed to load model");
@@ -224,6 +235,8 @@ export function useModel(
 
       pendingGenerations.current++;
       setIsGenerating(true);
+      setError(null);
+      setErrorCode(null);
       try {
         const response = await modelRef.current.execute(
           [{ type: "text", text: prompt }],
@@ -233,8 +246,11 @@ export function useModel(
         setMemoryForecast(modelRef.current.getMemoryForecast());
         return response;
       } catch (e: any) {
-        setError(e.message || "Generation failed");
-        setErrorCode(e instanceof LiteRTLMError ? e.code : null);
+        const code = e instanceof LiteRTLMError ? e.code : null;
+        if (code !== "INFERENCE_CANCELLED") {
+          setError(e.message || "Generation failed");
+          setErrorCode(code);
+        }
         throw e;
       } finally {
         pendingGenerations.current--;
@@ -247,27 +263,33 @@ export function useModel(
   const reset = useCallback(() => {
     if (modelRef.current) {
       modelRef.current.resetConversation();
+      setMemoryForecast(modelRef.current.getMemoryForecast());
     }
+  }, []);
+
+  const unload = useCallback(async () => {
+    latestLoad.current += 1;
+    setIsReady(false);
+    setDownloadProgress(0);
+    setModelInfo(null);
+    setMemoryEstimate(null);
+    setMemoryForecast(null);
+    await modelRef.current?.unload();
   }, []);
 
   const deleteModel = useCallback(
     async (fileName?: string): Promise<void> => {
       const ownFile = extractFileName(pathOrUrl);
       const target = fileName ?? ownFile;
-      if (target === ownFile) {
-        // The engine holds this model in memory: free it along with the file
-        latestLoad.current += 1;
-        setIsReady(false);
-        setDownloadProgress(0);
-        await modelRef.current?.unload();
-      }
+      // The engine keeps the file open: the space comes back once it is freed
+      if (target === ownFile) await unload();
       ModelRegistry.deleteFile(target);
     },
-    [pathOrUrl],
+    [pathOrUrl, unload],
   );
 
   return {
-    model: modelRef.current,
+    model,
     isReady,
     isGenerating,
     downloadProgress,
@@ -278,7 +300,8 @@ export function useModel(
     reset,
     deleteModel,
     load,
-    memoryTracker: modelRef.current?.memoryTracker ?? null,
+    unload,
+    memoryTracker: model?.memoryTracker ?? null,
     memorySummary,
     memoryEstimate,
     memoryForecast,
@@ -324,6 +347,7 @@ export interface UseEmbedderResult {
  */
 export function useEmbedder(pathOrUrl: string, config?: UseEmbedderConfig): UseEmbedderResult {
   const embedderRef = useRef<EmbedderInstance | null>(null);
+  const [embedder, setEmbedder] = useState<EmbedderInstance | null>(null);
   const [isReady, setIsReady] = useState(false);
   const [downloadProgress, setDownloadProgress] = useState(0);
   const [error, setError] = useState<string | null>(null);
@@ -338,6 +362,7 @@ export function useEmbedder(pathOrUrl: string, config?: UseEmbedderConfig): UseE
 
   useEffect(() => {
     embedderRef.current = createEmbedder();
+    setEmbedder(embedderRef.current);
     setIsReady(false);
     return () => {
       latestLoad.current += 1;
@@ -400,7 +425,7 @@ export function useEmbedder(pathOrUrl: string, config?: UseEmbedderConfig): UseE
   );
 
   return {
-    embedder: embedderRef.current,
+    embedder,
     isReady,
     downloadProgress,
     error,
