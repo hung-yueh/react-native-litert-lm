@@ -283,12 +283,11 @@ function Chat() {
     { backend: "cpu", systemPrompt: "You are a helpful assistant." },
   );
 
-  if (error) return &lt;Text&gt;{error}&lt;/Text&gt;;
-  if (!isReady)
-    return &lt;Text&gt;Loading… {Math.round(downloadProgress * 100)}%&lt;/Text&gt;;
+  if (!model || !isReady)
+    return &lt;Text&gt;{error ?? `Loading… ${Math.round(downloadProgress * 100)}%`}&lt;/Text&gt;;
 
   const ask = async () =&gt;
-    console.log(await model.sendMessage("Hello!"));
+    console.log(await model.execute([{ type: "text", text: "Hello!" }]));
 
   return &lt;Button title="Generate" onPress={ask} /&gt;;
 }</code></pre>
