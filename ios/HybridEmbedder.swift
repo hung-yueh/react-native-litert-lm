@@ -129,7 +129,7 @@ public class HybridEmbedder: HybridEmbedderSpec_base, HybridEmbedderSpec_protoco
                     litert_lm_embedding_engine_settings_set_activation_data_type(settings, adt.cValue)
                 }
             }
-            let cacheDir = (modelPath as NSString).deletingLastPathComponent
+            let cacheDir = HybridModelStore.engineCacheDirectory(of: modelPath)
             try set("the cache directory") {
                 cacheDir.withCString { litert_lm_embedding_engine_settings_set_cache_dir(settings, $0) }
             }

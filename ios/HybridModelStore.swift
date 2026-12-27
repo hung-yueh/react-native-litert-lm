@@ -29,9 +29,45 @@ public class HybridModelStore: HybridModelStoreSpec_base, HybridModelStoreSpec_p
     /// models under these suffixes.
     private static let reservedSuffixes = [".tmp", ResumableDownload.recordSuffix, verifiedSuffix]
 
-    private var modelsDirectory: String {
+    private static var modelsDirectory: String {
         let cachesDir = NSSearchPathForDirectoriesInDomains(.cachesDirectory, .userDomainMask, true).first ?? NSTemporaryDirectory()
         return (cachesDir as NSString).appendingPathComponent("litert_models")
+    }
+
+    private var modelsDirectory: String { Self.modelsDirectory }
+
+    /// What LiteRT-LM adds to a model's file name for the caches it writes:
+    /// the file's modification time and size, the part of the model and the
+    /// kind of cache.
+    private static let engineCacheSuffix = try! NSRegularExpression(
+        pattern: #"(\.[a-z]+(_[a-z]+)+)?_\d+_\d+(\.[a-z]+(_[a-z]+)+)?(\.xnnpack_cache|_mldrift_(weight|program)_cache\.bin)$"#)
+
+    /// The model a file is the engine's cache of; nil when it is no such cache.
+    private static func modelOfEngineCache(_ name: String) -> String? {
+        engineCacheSuffix.firstMatch(in: name, range: NSRange(name.startIndex..., in: name))
+            .map { (name as NSString).substring(to: $0.range.location) }
+    }
+
+    /// The engine's caches of a model go with it: they take up to three
+    /// quarters of its size again, and one kept in memory would hand the old
+    /// weights to a new file of the same name.
+    private static func deleteEngineCaches(of fileName: String) {
+        let fileManager = FileManager.default
+        for name in (try? fileManager.contentsOfDirectory(atPath: modelsDirectory)) ?? []
+        where modelOfEngineCache(name) == fileName {
+            try? fileManager.removeItem(atPath: (modelsDirectory as NSString).appendingPathComponent(name))
+        }
+    }
+
+    /// Where the engine keeps its caches of a model: next to it, or in the
+    /// store when that folder can't be written to. The engine refuses to load
+    /// with such a cache folder, and an app's bundle is one on a device.
+    static func engineCacheDirectory(of modelPath: String) -> String {
+        let folder = (modelPath as NSString).deletingLastPathComponent
+        let fileManager = FileManager.default
+        if fileManager.isWritableFile(atPath: folder) { return folder }
+        try? fileManager.createDirectory(atPath: modelsDirectory, withIntermediateDirectories: true)
+        return modelsDirectory
     }
 
     private func sanitizeFileName(_ fileName: String) throws {
@@ -90,7 +126,7 @@ public class HybridModelStore: HybridModelStoreSpec_base, HybridModelStoreSpec_p
         var files: [ModelFile] = []
 
         for name in contents {
-            if Self.reservedSuffixes.contains(where: { name.hasSuffix($0) }) { continue }
+            if Self.reservedSuffixes.contains(where: { name.hasSuffix($0) }) || Self.modelOfEngineCache(name) != nil { continue }
             let path = (dir as NSString).appendingPathComponent(name)
             var isDir: ObjCBool = false
             if fileManager.fileExists(atPath: path, isDirectory: &isDir), !isDir.boolValue {
@@ -123,6 +159,7 @@ public class HybridModelStore: HybridModelStoreSpec_base, HybridModelStoreSpec_p
             }
         }
         try? fileManager.removeItem(atPath: filePath + Self.verifiedSuffix)
+        Self.deleteEngineCaches(of: fileName)
         if fileManager.fileExists(atPath: filePath) {
             try fileManager.removeItem(atPath: filePath)
         }
@@ -150,7 +187,13 @@ public class HybridModelStore: HybridModelStoreSpec_base, HybridModelStoreSpec_p
                     done()
                     switch result {
                     case .success(let path): promise.resolve(withResult: path)
-                    case .failure(let error): promise.reject(withError: error)
+                    case .failure(let error):
+                        // Without its details: a network error's hold the whole
+                        // URL, and a signed one is a credential
+                        let e = error as NSError
+                        promise.reject(withError: NSError(domain: e.domain, code: e.code, userInfo: [
+                            NSLocalizedDescriptionKey: e.localizedDescription,
+                        ]))
                     }
                 }
             }
@@ -330,6 +373,7 @@ public class HybridModelStore: HybridModelStoreSpec_base, HybridModelStoreSpec_p
                 return
             }
             try? fileManager.removeItem(atPath: destPath + ResumableDownload.recordSuffix)
+            Self.deleteEngineCaches(of: (destPath as NSString).lastPathComponent)
             if !sha256.isEmpty {
                 Self.writeVerified(destPath, sha256: sha256)
             }
@@ -531,6 +575,8 @@ final class ResumableDownload: NSObject, URLSessionDataDelegate {
 
     // The range must reach the server the URL redirects to (Hugging Face
     // redirects to its CDN), and every hop must be HTTPS, not just the first.
+    // URLSession drops the Authorization on every redirect: it goes along to
+    // the server it was meant for (a renamed repository), and to no other.
     func urlSession(_ session: URLSession, task: URLSessionTask,
                     willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
@@ -540,7 +586,9 @@ final class ResumableDownload: NSObject, URLSessionDataDelegate {
             return
         }
         var redirected = newRequest
-        for field in ["Range", "If-Range"] {
+        let first = task.originalRequest?.url
+        let sameServer = newRequest.url?.host == first?.host && newRequest.url?.port == first?.port
+        for field in ["Range", "If-Range"] + (sameServer ? ["Authorization"] : []) {
             if let value = task.originalRequest?.value(forHTTPHeaderField: field),
                redirected.value(forHTTPHeaderField: field) == nil {
                 redirected.setValue(value, forHTTPHeaderField: field)

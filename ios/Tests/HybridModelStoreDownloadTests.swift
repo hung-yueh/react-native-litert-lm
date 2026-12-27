@@ -29,8 +29,8 @@ final class HybridModelStoreDownloadTests: XCTestCase {
 
     override func tearDown() {
         for name in names {
-            for suffix in ["", ".tmp", ".tmp.json", ".sha256"] {
-                try? FileManager.default.removeItem(atPath: path(name, suffix))
+            for file in files(startingWith: name) {
+                try? FileManager.default.removeItem(atPath: folder + "/" + file)
             }
         }
         ResumableDownload.availableCapacity = availableCapacity
@@ -48,6 +48,16 @@ final class HybridModelStoreDownloadTests: XCTestCase {
         let name = "\(base)-\(UUID().uuidString.prefix(8)).litertlm"
         names.append(name)
         return name
+    }
+
+    /// The models dir.
+    private var folder: String {
+        (path("any") as NSString).deletingLastPathComponent
+    }
+
+    /// A model's file and what lies next to it under its name.
+    private func files(startingWith name: String) -> Set<String> {
+        Set(((try? FileManager.default.contentsOfDirectory(atPath: folder)) ?? []).filter { $0.hasPrefix(name) })
     }
 
     private func path(_ name: String, _ suffix: String = "") -> String {
@@ -599,6 +609,8 @@ final class HybridModelStoreDownloadTests: XCTestCase {
     func testACachedFileOfAnotherRevisionIsDownloadedAgain() throws {
         let name = fileName("revised")
         try write(name, "", Data(repeating: 1, count: 128))
+        // The engine would go on using the old revision's weights from these
+        for cache in engineCaches(name) { try write(cache, "", payload) }
         StubServer.enqueue(whole())
 
         let path = try resolved(try download(name, sha256: sha256(payload)))
@@ -606,6 +618,7 @@ final class HybridModelStoreDownloadTests: XCTestCase {
         XCTAssertEqual(FileManager.default.contents(atPath: path), payload)
         XCTAssertEqual(StubServer.requests.count, 1)
         XCTAssertEqual(json(name, ".sha256")?["sha256"] as? String, sha256(payload))
+        XCTAssertEqual(files(startingWith: name), [name, name + ".sha256"])
     }
 
     func testADownloadedFileIsNotHashedAgainOnTheNextCall() throws {
@@ -659,6 +672,72 @@ final class HybridModelStoreDownloadTests: XCTestCase {
 
         XCTAssertNil(size(name))
         XCTAssertNil(size(name, ".sha256"))
+    }
+
+    // MARK: - The engine's caches of a model
+
+    /// What LiteRT-LM names its caches of a model, by backend and by part.
+    private func engineCaches(_ name: String) -> [String] {
+        let id = "_1786038878_2588147712"
+        return [
+            name + id + ".xnnpack_cache",
+            name + id + ".static_audio_encoder.xnnpack_cache",
+            name + id + "_mldrift_weight_cache.bin",
+            name + id + ".mtp_drafter_mldrift_program_cache.bin",
+            name + ".vision_encoder" + id + "_mldrift_weight_cache.bin",
+        ]
+    }
+
+    func testTheEnginesCachesAreNoModelsAndGoWithTheirs() throws {
+        let name = fileName("cached"), other = name + "_v2.litertlm"
+        for file in [name, other] + engineCaches(name) + engineCaches(other) { try write(file, "", payload) }
+        XCTAssertEqual(Set(try store.listCachedFiles().map(\.fileName).filter { $0.hasPrefix(name) }), [name, other])
+
+        try store.deleteFile(fileName: name)
+
+        XCTAssertEqual(files(startingWith: name), Set([other] + engineCaches(other)))
+    }
+
+    /// The app bundle, on a device: the engine refuses a cache folder it can't write to.
+    func testAModelInAReadOnlyFolderIsCachedInTheStore() throws {
+        let bundle = NSTemporaryDirectory() + "bundle-\(UUID().uuidString)"
+        try FileManager.default.createDirectory(atPath: bundle, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(atPath: bundle) }
+        XCTAssertEqual(HybridModelStore.engineCacheDirectory(of: bundle + "/model.litertlm"), bundle)
+
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: bundle)
+        XCTAssertEqual(HybridModelStore.engineCacheDirectory(of: bundle + "/model.litertlm"), folder)
+        XCTAssertTrue(FileManager.default.isWritableFile(atPath: folder))
+    }
+
+    // MARK: - Credentials
+
+    func testARedirectTakesTheAuthorizationToTheSameServerOnly() throws {
+        var request = URLRequest(url: URL(string: "https://stub.test/gated/model.litertlm")!)
+        request.setValue("Bearer token", forHTTPHeaderField: "Authorization")
+        let session = URLSession(configuration: .ephemeral)
+        let task = session.dataTask(with: request) // never started: only its request counts
+        let download = ResumableDownload(url: request.url!, headers: [:], tempPath: "", recordPath: "", expectedSha256: "") { _ in }
+        func authorization(at location: String) -> String? {
+            var followed: URLRequest?
+            // As URLSession hands it over: without the Authorization
+            download.urlSession(session, task: task, willPerformHTTPRedirection: HTTPURLResponse(),
+                                newRequest: URLRequest(url: URL(string: location)!)) { followed = $0 }
+            return followed?.value(forHTTPHeaderField: "Authorization")
+        }
+        XCTAssertEqual(authorization(at: "https://stub.test/renamed/model.litertlm"), "Bearer token")
+        XCTAssertNil(authorization(at: "https://cdn.test/model.litertlm"))
+        XCTAssertNil(authorization(at: "https://stub.test:8443/model.litertlm"))
+        session.invalidateAndCancel()
+    }
+
+    func testAFailedDownloadDoesNotRepeatItsSignature() throws {
+        let name = fileName("signed")
+        StubServer.enqueue(whole(dropAfter: 0))
+        guard case .failure(let error) = settle(try download(name, query: "?X-Signature=secret")) else {
+            return XCTFail("A dropped download must reject")
+        }
+        XCTAssertFalse(String(describing: error).contains("secret"), "\(error)")
     }
 
     // MARK: - Partial downloads nothing has written to for a week
@@ -920,7 +999,9 @@ private final class StubServer: URLProtocol {
         }
         sendBody(answer.body, from: pause, to: end)
         if answer.dropAfter != nil {
-            onClientThread { self.client?.urlProtocol(self, didFailWithError: URLError(.networkConnectionLost)) }
+            // With the whole URL in it, as the network's errors have it
+            let error = URLError(.networkConnectionLost, userInfo: [NSURLErrorFailingURLStringErrorKey: request.url!.absoluteString])
+            onClientThread { self.client?.urlProtocol(self, didFailWithError: error) }
         } else {
             onClientThread { self.client?.urlProtocolDidFinishLoading(self) }
         }

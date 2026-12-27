@@ -713,7 +713,7 @@ public class HybridLiteRTLM: HybridLiteRTLMSpec_base, HybridLiteRTLMSpec_protoco
         }
 
         // Cache dir set to parent directory of model path
-        let cacheDir = (modelPath as NSString).deletingLastPathComponent
+        let cacheDir = HybridModelStore.engineCacheDirectory(of: modelPath)
         try set("the cache directory") {
             cacheDir.withCString { litert_lm_engine_settings_set_cache_dir(s, $0) }
         }

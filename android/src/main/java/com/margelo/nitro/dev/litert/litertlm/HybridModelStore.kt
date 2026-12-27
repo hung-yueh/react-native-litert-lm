@@ -124,6 +124,7 @@ class HybridModelStore : HybridModelStoreSpec() {
             }
         }
         File(modelsDirectory, "$fileName$VERIFIED_SUFFIX").delete()
+        deleteEngineCaches(fileName)
         val file = File(modelsDirectory, fileName)
         if (file.exists()) {
             val deleted = file.delete()
@@ -131,6 +132,17 @@ class HybridModelStore : HybridModelStoreSpec() {
                 throw RuntimeException("Failed to delete model file: ${file.absolutePath}")
             }
         }
+    }
+
+    /**
+     * The engine's caches of a model go with it: they take up to three
+     * quarters of its size again, and one kept in memory would hand the old
+     * weights to a new file of the same name.
+     */
+    private fun deleteEngineCaches(fileName: String) {
+        LiteRTLMInitProvider.applicationContext?.cacheDir?.listFiles { _, name ->
+            ENGINE_CACHE_SUFFIX.find(name)?.let { name.substring(0, it.range.first) } == fileName
+        }?.forEach { it.delete() }
     }
 
     override fun downloadFile(
@@ -432,6 +444,7 @@ class HybridModelStore : HybridModelStoreSpec() {
             // Atomic rename
             if (tempFile.renameTo(modelFile)) {
                 resumeFile.delete()
+                deleteEngineCaches(modelFile.name)
                 if (digest != null) writeVerified(verifiedFile, modelFile, sha256)
                 Log.i(tag, "Download complete and verified at: ${modelFile.absolutePath}")
                 onProgress(1.0)
@@ -618,6 +631,14 @@ class HybridModelStore : HybridModelStoreSpec() {
         /** Next to a model: the sha256 a download checked it against, with its size and modification time. */
         const val VERIFIED_SUFFIX = ".sha256"
         val RESERVED_SUFFIXES = listOf(".tmp", RESUME_SUFFIX, VERIFIED_SUFFIX)
+        /**
+         * What LiteRT-LM adds to a model's file name for the caches it writes:
+         * the file's modification time and size, the part of the model and the
+         * kind of cache.
+         */
+        val ENGINE_CACHE_SUFFIX = Regex(
+            """(\.[a-z]+(_[a-z]+)+)?_\d+_\d+(\.[a-z]+(_[a-z]+)+)?(\.xnnpack_cache|_mldrift_(weight|program)_cache\.bin)$"""
+        )
         val CONTENT_RANGE = Regex("""bytes (\d+)-(\d+)/(\d+)""")
 
         const val DAY_MS = 24L * 60 * 60 * 1000

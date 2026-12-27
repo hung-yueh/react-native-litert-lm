@@ -75,7 +75,7 @@ function localPathFor(pathOrUrl: string): string {
     if (!ModelRegistry.isCached(clean)) {
       throw new LiteRTLMError(
         "MODEL_NOT_FOUND",
-        `${clean} is not downloaded yet. inspectModel() reads local files only — ` +
+        `${clean.split("?")[0]} is not downloaded yet. inspectModel() reads local files only — ` +
           "download it with ModelRegistry.resolveModel() first.",
       );
     }

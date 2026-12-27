@@ -753,6 +753,8 @@ class HybridModelStoreDownloadTest {
     fun aCachedFileOfAnotherRevisionIsDownloadedAgain() {
         modelsDir.mkdirs()
         File(modelsDir, "revised.litertlm").writeBytes(ByteArray(128) { 1 })
+        // The engine would go on using the old revision's weights from these
+        engineCaches("revised.litertlm").forEach { File(cacheDir, it).writeBytes(payload) }
         server.enqueue(MockResponse().setBody(Buffer().write(payload)))
 
         val (path, error) = await(
@@ -763,6 +765,7 @@ class HybridModelStoreDownloadTest {
         assertArrayEquals(payload, File(path!!).readBytes())
         assertEquals(1, server.requestCount)
         assertEquals(sha256Of(payload), JSONObject(File(modelsDir, "revised.litertlm.sha256").readText()).getString("sha256"))
+        assertEquals(emptyList<String>(), cacheDir.list()!!.toList())
     }
 
     @Test
@@ -816,6 +819,36 @@ class HybridModelStoreDownloadTest {
         store.deleteFile("hashkept.litertlm")
 
         assertEquals(emptyList<String>(), modelsDir.list()!!.toList())
+    }
+
+    // ── The engine's caches of a model, in the app's cache directory ────────
+
+    private val cacheDir: File get() = RuntimeEnvironment.getApplication().cacheDir
+
+    /** What LiteRT-LM names its caches of a model, by backend and by part. */
+    private fun engineCaches(name: String): List<String> {
+        val id = "_1786038878_2588147712"
+        return listOf(
+            "$name$id.xnnpack_cache",
+            "$name$id.static_audio_encoder.xnnpack_cache",
+            "$name${id}_mldrift_weight_cache.bin",
+            "$name$id.mtp_drafter_mldrift_program_cache.bin",
+            "$name.vision_encoder${id}_mldrift_weight_cache.bin",
+        )
+    }
+
+    @Test
+    fun theEnginesCachesGoWithTheirModel() {
+        modelsDir.mkdirs()
+        val other = "cached.litertlm_v2.litertlm"
+        val kept = engineCaches(other) + "cached.litertlm_notes.txt"
+        (engineCaches("cached.litertlm") + kept).forEach { File(cacheDir, it).writeBytes(payload) }
+        listOf("cached.litertlm", other).forEach { File(modelsDir, it).writeBytes(payload) }
+
+        store.deleteFile("cached.litertlm")
+
+        assertEquals(listOf(other), modelsDir.list()!!.toList())
+        assertEquals(kept.toSet(), cacheDir.list()!!.toSet())
     }
 
     // ── Partial downloads nothing has written to for a week ─────────────────
