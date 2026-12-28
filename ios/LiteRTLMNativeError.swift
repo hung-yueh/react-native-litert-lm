@@ -152,7 +152,7 @@ enum EngineAPI {
         throw LiteRTLMNativeError(
             phase, status: "FAILED_PRECONDITION", code: "ENGINE_INIT_FAILED",
             "The linked CLiteRTLM.xcframework implements LiteRT-LM C API \(found), but react-native-litert-lm " +
-            "was compiled against C API \(compiled). ios/Frameworks is probably left over from another " +
-            "version of the package: run pod install, which fetches the matching framework, and rebuild.")
+            "was compiled against C API \(compiled). The framework is probably left over from another " +
+            "version of the package: run pod install, which fetches the matching one, and rebuild.")
     }
 }

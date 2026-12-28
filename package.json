@@ -71,7 +71,7 @@
     "lint:fix": "eslint . --fix",
     "prepack": "npx nitrogen && npm run build",
     "specs": "npx nitrogen",
-    "clean": "rm -rf lib android/build ios/build ios/Frameworks nitrogen/generated",
+    "clean": "rm -rf lib android/build ios/build ios/Pods nitrogen/generated",
     "download-frameworks": "scripts/download-ios-frameworks.sh",
     "check-framework-release": "node scripts/check-framework-release.js",
     "check-package": "node scripts/check-package-contents.js",

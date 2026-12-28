@@ -15,6 +15,7 @@ android/.gradle/
 android/.cxx/
 android/app/build/
 ios/build/
+# iOS framework (`pod install` downloads it from the LiteRT-LM release)
 ios/Pods/
 *.xcworkspace
 
@@ -42,10 +43,6 @@ yarn-error.log*
 # Model files (large, should not be committed)
 *.litertlm
 
-# iOS framework (`pod install` downloads it from the LiteRT-LM release)
-ios/Frameworks/
-# Temp download of scripts/download-ios-frameworks.sh
-.ios-frameworks-tmp.zip
 # Local clone of the LiteRT-LM source
 .litert-lm-build/
 *.pte

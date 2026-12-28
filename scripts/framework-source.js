@@ -35,7 +35,12 @@ const FRAMEWORK_TAG = packageJson.litertLm.iosGitTag;
 /** SHA-256 of the asset. Upstream can replace a release's files, so the tag alone doesn't pin them. */
 const ASSET_SHA256 = process.env.LITERT_FRAMEWORK_SHA256 || packageJson.litertLm.iosSha256;
 
-const FRAMEWORKS_DIR = path.resolve(__dirname, '..', 'ios', 'Frameworks');
+/**
+ * Where the framework goes. Expo's fingerprint, which decides whether an
+ * over-the-air update fits a build, skips ios/Pods: in another folder the same
+ * app would have one fingerprint before `pod install` and another after it.
+ */
+const FRAMEWORKS_DIR = path.resolve(__dirname, '..', 'ios', 'Pods');
 
 /** Fully-resolved download URL for the framework zip. */
 const ASSET_URL = `https://github.com/${GITHUB_REPO}/releases/download/${FRAMEWORK_TAG}/${ASSET_NAME}`;

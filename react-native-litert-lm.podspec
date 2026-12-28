@@ -30,7 +30,7 @@ Pod::Spec.new do |s|
   unless system('bash', File.join(__dir__, 'scripts/download-ios-frameworks.sh'))
     raise 'could not download the LiteRT-LM iOS framework, for the reason printed above'
   end
-  s.vendored_frameworks = 'ios/Frameworks/CLiteRTLM.xcframework'
+  s.vendored_frameworks = 'ios/Pods/CLiteRTLM.xcframework'
 
   s.pod_target_xcconfig = {
     'CLANG_CXX_LANGUAGE_STANDARD' => 'c++20',

@@ -7,7 +7,6 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 
 # The release-time guardrail reads the same values from scripts/framework-source.js.
 RELEASE_URL="$(node -p "require('$SCRIPT_DIR/framework-source').ASSET_URL")"
@@ -29,18 +28,15 @@ fi
 echo "[LiteRT-LM] Downloading prebuilt iOS engine (100 MB) from Google's release:"
 echo "   ${RELEASE_URL}"
 
-TMP_ZIP="$PROJECT_ROOT/.ios-frameworks-tmp.zip"
+TMP_ZIP="$(mktemp)"
+trap 'rm -f "$TMP_ZIP"' EXIT
 
 if curl -fsSL -o "$TMP_ZIP" "$RELEASE_URL" && echo "$SHA256  $TMP_ZIP" | shasum -a 256 -c -; then
-  echo "[LiteRT-LM] Download successful, extracting to $OUTPUT_DIR..."
   rm -rf "$OUTPUT_DIR"
   unzip -q "$TMP_ZIP" -d "$OUTPUT_DIR"
   echo "$PINNED_TAG" > "$STAMP_FILE"
-  rm -f "$TMP_ZIP"
-  echo "[LiteRT-LM] ✅ iOS frameworks successfully installed."
-  exit 0
+  echo "[LiteRT-LM] ✅ iOS framework installed in $OUTPUT_DIR"
 else
-  rm -f "$TMP_ZIP"
   echo "Error: Failed to download the LiteRT-LM iOS framework from ${RELEASE_URL}, or its SHA-256 isn't ${SHA256}"
   exit 1
 fi
