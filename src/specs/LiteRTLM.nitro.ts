@@ -274,17 +274,12 @@ export interface LLMConfig {
   loraRank?: number;
 
   /**
-   * Stream tool-call tokens through the token callback as they are generated
-   * (LiteRT-LM v0.14+). Tool-call content arrives wrapped in channel markers;
-   * use `executeWithEvents()` to receive them as typed events instead of raw text.
-   * @default false
+   * @deprecated Has no effect: a tool call arrives once it is complete, as a
+   * `toolCall` event of `executeWithEvents()`. Removed in 1.0.
    */
   streamToolCalls?: boolean;
 
-  /**
-   * Channel name used to delimit streamed tool-call tokens.
-   * @default "tool_call"
-   */
+  /** @deprecated Has no effect. Removed in 1.0. */
   toolCallChannelName?: string;
 
   /**

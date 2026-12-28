@@ -765,12 +765,6 @@ public class HybridLiteRTLM: HybridLiteRTLMSpec_base, HybridLiteRTLMSpec_protoco
             }
         }
 
-        if config?.streamToolCalls == true {
-            try set("streamToolCalls") {
-                (config?.toolCallChannelName ?? "tool_call").withCString { litert_lm_conversation_config_set_stream_tool_calls(convConfig, true, $0) }
-            }
-        }
-
         if config?.enableStructuredOutput == true {
             // v0.15: initialize the LLGuidance constraint provider so per-message
             // responseSchema/responseRegex constraints can be applied.

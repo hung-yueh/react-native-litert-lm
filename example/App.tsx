@@ -123,7 +123,6 @@ function Main() {
       enableMemoryTracking: true,
       maxMemorySnapshots: 100,
       enableSpeculativeDecoding,
-      streamToolCalls: enableTools,
       tools: enableTools ? [WEATHER_TOOL] : undefined,
       // The tok/s under each reply is the engine's, not an estimate.
       exactStats: true,
@@ -270,6 +269,8 @@ function Main() {
       await unloadModel();
       setChat([]);
       refreshUsage();
+      // The system takes a moment to count the engine's memory as free again
+      setTimeout(refreshUsage, 1000);
     } catch {}
   }, [unloadModel, refreshUsage]);
 

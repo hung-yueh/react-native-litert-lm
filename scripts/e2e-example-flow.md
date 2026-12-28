@@ -1,8 +1,7 @@
 # E2E flow — example app integration check
 
 Scripted end-to-end pass over `example/` that exercises the JS↔native
-integration no unit tier can see (this is the tier that would have caught the
-`useModel` → `streamToolCalls` drop). Run it on a simulator/emulator before a
+integration no unit tier can see. Run it on a simulator/emulator before a
 release, after Nitro/spec changes, or when touching `hooks.ts` /
 `modelFactory.ts` / the example app.
 
@@ -17,8 +16,8 @@ cd example && npm install && npx expo prebuild --clean
 npx expo run:ios          # or: npx expo run:android (arm64 device/emulator)
 ```
 
-Use **Gemma 3 1B** for speed if pre-seeded, otherwise the in-app Gemma 4 E2B
-download (needs ~3 GB free disk + Wi-Fi).
+Use the in-app Gemma 4 E2B download (needs ~5 GB free disk + Wi-Fi: the file
+and the caches the engine writes beside it).
 
 ## Flow
 
@@ -31,7 +30,7 @@ download (needs ~3 GB free disk + Wi-Fi).
 | 5 | Let load complete | `isReady`; memory panel shows post-load estimate + forecast (`memoryEstimate`, `memoryForecast` populated via the hook) |
 | 6 | Send a text prompt | Tokens **stream incrementally** (not one blob); UI stays interactive during generation (JSI thread not blocked) |
 | 7 | Send 3–4 more prompts | Context forecast (`remainingTokens`) decreases; RSS sparkline records new snapshots after each turn (ring-buffer tracker) |
-| 8 | iOS only: enable **Tools** toggle, ask "What's the weather in Tokyo?" | A typed `toolCall` event renders in the tool panel (requires `streamToolCalls` to survive the hook — regression check for the v0.5.x bug) |
+| 8 | Enable the **Tools** toggle, ask "What's the weather in Tokyo?" | The call and its arguments render in the chat |
 | 9 | Attach the bundled `test.jpeg`, ask "Describe this image" (multimodal model) | Non-empty description; no temp-file leak (`litert_buf_*` count in tmp dir returns to baseline) |
 | 10 | Change **maxContextTokens** in settings | Hook reloads the model automatically (config-change effect); verdict re-computes for the new KV budget |
 | 11 | Tap **Unload** | RSS drops by roughly the model size within seconds (deterministic teardown, not GC); UI returns to load screen without crash |
@@ -41,9 +40,8 @@ download (needs ~3 GB free disk + Wi-Fi).
 
 ## Recording the flow (optional)
 
-With Argent connected, record steps 1–12 once via `flow-start-recording` /
-`flow-finish-recording` and replay with `flow-execute` for regression runs —
-see `.claude/rules/argent.md`. Keep the recorded flow under `.argent/flows/`.
+With Argent connected, record steps 1–12 once with its e2e recording tools and
+replay them for regression runs.
 
 ## Pass criteria
 

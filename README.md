@@ -582,7 +582,6 @@ Lower-level pieces are exported too, so you can drive the steps yourself: `fetch
 | `temperature` / `topK` / `topP` | `0.7` / `40` / `0.95` | Sampling |
 | `maxContextTokens` | `4096` | Total KV-cache budget (tokens) |
 | `maxOutputTokens` | `1024` | Max tokens generated per response, reasoning included |
-| `streamToolCalls` | `false` | Stream tool-call/thinking tokens mid-generation (iOS only; completed tool calls surface as typed events on both) |
 | `enableStructuredOutput` | `false` | Initialize constrained decoding for per-message `responseSchema`/`responseRegex` |
 | `thinking` | the bundle's template (Gemma 4: off) | `{ enabled, tokenBudget }` reasoning controls (Gemma 4) |
 | `tools` | — | Tool definitions — see [Tool calling](#tool-calling-agents) |

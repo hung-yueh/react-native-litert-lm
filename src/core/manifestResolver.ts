@@ -501,19 +501,12 @@ export function resolutionFor(
   if (typeof sd.top_p === "number") {
     config.topP = sd.top_p;
   }
-  // Two knobs deliberately NOT derived from the manifest (agreed in the #25
-  // review; not final):
-  // - `context_length` does not seed `maxContextTokens`. They look like the
-  //   same number but are different knobs: the manifest value is what the
-  //   model can address, the package default is a memory ceiling, and quietly
-  //   raising it to 128K on a phone is the OOM the pre-flight check exists to
-  //   catch. `contextLength` is on the resolution for apps that want more,
-  //   knowingly.
-  // - `streamToolCalls` stays off even when the manifest declares a tool
-  //   channel. A declared channel says the model *can* emit tool calls, not
-  //   that this app wants to handle them, and switching engine behaviour on
-  //   as a side effect of "resolve a URL" would surprise a caller. Revisit
-  //   once the bundle-header read lands and the signal is local, not fetched.
+  // `context_length` deliberately does not seed `maxContextTokens` (agreed in
+  // the #25 review; not final). They look like the same number but are
+  // different knobs: the manifest value is what the model can address, the
+  // package default is a memory ceiling, and quietly raising it to 128K on a
+  // phone is the OOM the pre-flight check exists to catch. `contextLength` is
+  // on the resolution for apps that want more, knowingly.
 
   return {
     url: r.url,

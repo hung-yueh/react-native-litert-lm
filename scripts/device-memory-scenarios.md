@@ -52,7 +52,7 @@ Use Gemma 4 E2B (`GEMMA_4_E2B_IT`, 2.58 GB) unless stated otherwise.
    the observed `peakResidentBytes`.
 2. **Pass:** the estimate is within −20%/+50% of observed peak (estimates
    should err high). If the estimator is under-predicting, recalibrate
-   `ESTIMATOR_CONSTANTS` (see `src/memoryEstimator.ts`) and fix the golden
+   `ESTIMATOR_CONSTANTS` (see `src/core/memoryEstimator.ts`) and fix the golden
    tests to match.
 
 ## Scenario 5 — Load/unload soak (leak check)
