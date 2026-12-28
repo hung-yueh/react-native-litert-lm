@@ -43,11 +43,9 @@ export function tryGetDeviceInfo(): DeviceInfo | undefined {
 
 /**
  * Read a `.litertlm` bundle's metadata — model type, input modalities,
- * context limit, declared backends, NPU target, sampler defaults, minimum
- * runtime — without creating an engine. Typically well under a second from
- * internal storage, but not free: for multimodal bundles the engine also reads
- * the vision encoder's sections (hundreds of MB, briefly in memory). Readings
- * are cached per file version, so the `loadModel()` that follows doesn't repeat it.
+ * default context, declared backends, NPU target, sampler defaults, minimum
+ * runtime — without creating an engine. It takes milliseconds: the weights
+ * aren't read.
  *
  * Accepts a local path, a `file://` URI, or the URL of a model that is
  * already downloaded. It never downloads; call `ModelRegistry.resolveModel()`

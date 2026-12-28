@@ -443,16 +443,14 @@ public class HybridLiteRTLM: HybridLiteRTLMSpec_base, HybridLiteRTLMSpec_protoco
         // The iOS framework has no NPU backend.
         let main = backend == .cpu ? "cpu" : "gpu"
 
-        // Encoders come from the bundle's own metadata (LiteRT-LM 0.18 model
-        // info): with `multimodal` unset, every encoder the bundle has loads,
-        // each on the backend the bundle declares (Gemma 4 E2B: CPU for
-        // both — ~45 MB and ~0.3 s at load; images add their memory only
-        // when sent). `multimodal: false` keeps the engine text-only. Only
-        // when the metadata is unreadable does 0.7's file-name default
-        // apply; that fallback is deprecated and goes in 1.0.
+        // Encoders come from the bundle's own metadata: with `multimodal`
+        // unset, every encoder the bundle has loads, on the first backend the
+        // engine lists for it that this device can run. `multimodal: false`
+        // keeps the engine text-only. Only when the metadata is unreadable
+        // does 0.7's choice apply (by file name; GPU vision, CPU audio); that
+        // fallback is deprecated and goes in 1.0.
         let plan = ModelBundle.encoderPlan(modelPath)
         let wantEncoders = config?.multimodal ?? (plan != nil || Self.legacyMultimodalHint(modelPath))
-        // Unreadable metadata (older bundles): 0.7's choice — GPU vision, CPU audio.
         let vision = wantEncoders ? (plan == nil ? "gpu" : plan?.vision) : nil
         let audio = wantEncoders ? (plan == nil ? "cpu" : plan?.audio) : nil
         if config?.multimodal == true, let p = plan, p.vision == nil && p.audio == nil {

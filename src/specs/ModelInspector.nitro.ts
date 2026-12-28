@@ -87,7 +87,7 @@ export interface NativeDeviceInfo {
  */
 export interface ModelInspector
   extends HybridObject<{ ios: "swift"; android: "kotlin" }> {
-  /** Read a local bundle's metadata without creating an engine (cached per file version). */
+  /** Read a local bundle's metadata without creating an engine. */
   inspect(modelPath: string): Promise<NativeModelInfo>;
   /** Describe this device. */
   getDeviceInfo(): NativeDeviceInfo;

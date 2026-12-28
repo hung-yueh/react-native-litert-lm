@@ -102,8 +102,8 @@ export interface LLMConfig {
    * be created on the requested backend, it falls back to CPU.
    *
    * @remarks
-   * Image and audio encoders run on the backends the bundle declares for
-   * them; `multimodal: false` leaves them out.
+   * Image and audio encoders run on the CPU, unless the bundle names another
+   * backend for them that this device has; `multimodal: false` leaves them out.
    *
    * @default the bundle's preference, else 'cpu'
    */

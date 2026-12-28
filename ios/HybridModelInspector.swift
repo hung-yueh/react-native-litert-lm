@@ -32,24 +32,9 @@ public class HybridModelInspector: HybridModelInspectorSpec_base, HybridModelIns
     }
 }
 
-/// Bundle metadata reads. Not free: besides the header, the engine reads
-/// each vision encoder section into memory to learn its signatures (hundreds
-/// of MB on a multimodal bundle). Readings are cached per file version, so
-/// inspectModel() and the loadModel() that follows read a bundle once.
+/// Bundle metadata reads: the header and the encoders' signatures, never the
+/// weights.
 enum ModelBundle {
-    private struct FileVersion: Equatable {
-        let size: UInt64
-        let modified: Date?
-    }
-    private static let cacheLock = NSLock()
-    private static var cache: [String: (version: FileVersion, info: NativeModelInfo)] = [:]
-
-    private static func fileVersion(_ path: String) -> FileVersion? {
-        guard let attrs = try? FileManager.default.attributesOfItem(atPath: path) else { return nil }
-        return FileVersion(size: (attrs[.size] as? NSNumber)?.uint64Value ?? 0,
-                           modified: attrs[.modificationDate] as? Date)
-    }
-
     private static let modalities: [(Modality, LiteRtLmModality)] = [
         (.text, kLiteRtLmModalityText),
         (.vision, kLiteRtLmModalityVision),
@@ -68,23 +53,6 @@ enum ModelBundle {
         return try LiteRTLMNativeError.created(.inspect, "Not a readable LiteRT-LM bundle") {
             litert_lm_loaded_file_create(path, $0)
         }
-    }
-
-    static func read(_ path: String) throws -> NativeModelInfo {
-        let version = fileVersion(path)
-        if let version = version {
-            cacheLock.lock()
-            let hit = cache[path]
-            cacheLock.unlock()
-            if let hit = hit, hit.version == version { return hit.info }
-        }
-        let info = try readUncached(path)
-        if let version = version {
-            cacheLock.lock()
-            cache[path] = (version, info)
-            cacheLock.unlock()
-        }
-        return info
     }
 
     /// A model-info read. Since C API 1.0 a value the bundle doesn't declare
@@ -110,7 +78,7 @@ enum ModelBundle {
         try LiteRTLMNativeError.read(.inspect, "Failed to read the bundle's \(what)", initial, call)
     }
 
-    private static func readUncached(_ path: String) throws -> NativeModelInfo {
+    static func read(_ path: String) throws -> NativeModelInfo {
         let file = try open(path)
         defer { litert_lm_loaded_file_delete(file) }
 
@@ -186,28 +154,20 @@ enum ModelBundle {
         )
     }
 
-    /// The backend each encoder should run on — the first the bundle declares
-    /// that this device can run ("cpu"/"gpu") — or nil for an encoder the
-    /// bundle lacks. Undeclared encoders keep 0.7's choice: vision on GPU when
-    /// the device has one, audio on CPU. Nil when the metadata is unreadable.
+    /// For each encoder, the first backend the engine lists that this device
+    /// can run (the CPU comes first, unless the bundle names another), or nil
+    /// when the bundle lacks it. Nil when the metadata is unreadable.
     static func encoderPlan(_ path: String) -> (vision: String?, audio: String?)? {
         guard let info = try? read(path) else { return nil }
-        func plan(_ modality: Modality, undeclared: String) -> String? {
+        func plan(_ modality: Modality) -> String? {
             guard let m = info.modalities.first(where: { $0.modality == modality }), m.supported else { return nil }
             // A real vision encoder always reports its compiled signatures; the
             // text-only EmbeddingGemma 2 bundle claims vision support without one.
             if modality == .vision && info.visionSignatureSelection.isEmpty { return nil }
-            if m.backends.isEmpty { return undeclared }
-            for backend in m.backends {
-                if backend == .cpu { return "cpu" }
-                if backend == .gpu && DeviceFacts.gpuAvailable { return "gpu" }
-            }
-            return "cpu"
+            let backend = m.backends.first { $0 == .cpu || ($0 == .gpu && DeviceFacts.gpuAvailable) } ?? .cpu
+            return backend.stringValue
         }
-        return (
-            plan(.vision, undeclared: DeviceFacts.gpuAvailable ? "gpu" : "cpu"),
-            plan(.audio, undeclared: "cpu")
-        )
+        return (plan(.vision), plan(.audio))
     }
 
     /// The backends the bundle declares for `modality`, most preferred first

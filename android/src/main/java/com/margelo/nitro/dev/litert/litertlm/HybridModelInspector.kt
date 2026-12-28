@@ -28,17 +28,8 @@ class HybridModelInspector : HybridModelInspectorSpec() {
     override fun getDeviceInfo(): NativeDeviceInfo = DeviceFacts.current()
 }
 
-/**
- * Bundle metadata reads. Not free: besides the header, the engine reads each
- * vision encoder section into memory to learn its signatures (hundreds of MB
- * on a multimodal bundle). Readings are cached per file version, so
- * inspectModel() and the loadModel() that follows read a bundle once.
- */
+/** Bundle metadata reads: the header and the encoders' signatures, never the weights. */
 internal object ModelBundle {
-    private data class FileVersion(val size: Long, val modified: Long)
-
-    private val cache = java.util.concurrent.ConcurrentHashMap<String, Pair<FileVersion, NativeModelInfo>>()
-
     private val MODALITIES = listOf(
         Modality.TEXT to SdkModality.TEXT,
         Modality.VISION to SdkModality.VISION,
@@ -57,16 +48,7 @@ internal object ModelBundle {
         }
     }
 
-    fun read(path: String): NativeModelInfo {
-        val file = File(path)
-        val version = if (file.exists()) FileVersion(file.length(), file.lastModified()) else null
-        if (version != null) {
-            cache[path]?.let { (cached, info) -> if (cached == version) return info }
-        }
-        return readUncached(path).also { info -> if (version != null) cache[path] = version to info }
-    }
-
-    private fun readUncached(path: String): NativeModelInfo = open(path).use { info ->
+    fun read(path: String): NativeModelInfo = open(path).use { info ->
         val supported = info.inputModalities()
         val modalities = MODALITIES.map { (modality, sdk) ->
             NativeModalityInfo(
@@ -114,11 +96,9 @@ internal object ModelBundle {
     data class EncoderPlan(val vision: Backend?, val audio: Backend?)
 
     /**
-     * The first backend the bundle declares for each encoder that this device
-     * can run, or null for an encoder the bundle lacks. Undeclared encoders
-     * keep 0.7's choice: vision on GPU when an OpenCL driver is present (else
-     * CPU — without one, LiteRT falls back to WebGPU, which on an emulator is
-     * software Vulkan), audio on CPU. Null when the metadata is unreadable.
+     * For each encoder, the first backend the engine lists that this device can
+     * run (the CPU comes first, unless the bundle names another), or null when
+     * the bundle lacks it. Null when the metadata is unreadable.
      */
     fun encoderPlan(path: String): EncoderPlan? {
         val info = try {
@@ -126,20 +106,16 @@ internal object ModelBundle {
         } catch (e: Exception) {
             return null
         }
-        fun plan(modality: Modality, undeclared: Backend): Backend? {
+        fun plan(modality: Modality): Backend? {
             val m = info.modalities.firstOrNull { it.modality == modality }
             if (m == null || !m.supported) return null
             // A real vision encoder always reports its compiled signatures; the
             // text-only EmbeddingGemma 2 bundle claims vision support without one.
             if (modality == Modality.VISION && info.visionSignatureSelection.isEmpty()) return null
-            if (m.backends.isEmpty()) return undeclared
             return m.backends.firstOrNull { it == Backend.CPU || (it == Backend.GPU && GpuProbe.openCLAvailable()) }
                 ?: Backend.CPU
         }
-        return EncoderPlan(
-            vision = plan(Modality.VISION, if (GpuProbe.openCLAvailable()) Backend.GPU else Backend.CPU),
-            audio = plan(Modality.AUDIO, Backend.CPU),
-        )
+        return EncoderPlan(vision = plan(Modality.VISION), audio = plan(Modality.AUDIO))
     }
 
     private fun IntArray?.toDoubles(): DoubleArray =

@@ -175,7 +175,7 @@ getDeviceInfo();        // platform, SoC, memory, GPU availability
 - **The wrong kind of bundle** rejects with `MODEL_TYPE_MISMATCH`: an embedding model in `createLLM()`, or an LLM in `createEmbedder()`.
 - **A bundle that needs a newer engine** rejects with `RUNTIME_TOO_OLD`.
 - **With `backend` omitted**, the bundle's preferred backend that this device can run is used (CPU when the bundle declares none). A per-SoC NPU build on another phone rejects with `UNSUPPORTED`.
-- **Image and audio encoders** load only if the bundle has them, on the backends it declares; `multimodal: false` keeps an engine text-only.
+- **Image and audio encoders** load only if the bundle has them. They run on the CPU, whatever `backend` says, unless the bundle names another backend this device has. `multimodal: false` keeps an engine text-only.
 - **`maxContextTokens`** is yours to choose. Since LiteRT-LM 0.19 a bundle declares its default context (`defaultContextTokens`; Gemma 4 E2B says 4096), not its maximum, so nothing is clamped to it. The engine caps a fixed-size graph itself. `maxContextTokens` on `ModelInfo` is the same value, deprecated, and goes away in 1.0.
 
 `llm.getModelInfo()` and `useModel().modelInfo` return what the loaded bundle declared.

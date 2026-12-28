@@ -10,9 +10,9 @@ import type {
 export interface EmbedderConfig {
   /** Backend for the text encoder (default: the bundle's preference, else CPU) */
   backend?: Backend;
-  /** Backend for the image encoder (default: the bundle's preference; unset = none) */
+  /** Backend for the image encoder, if the bundle has one (default: 'cpu', unless the bundle names another) */
   visionBackend?: Backend;
-  /** Backend for the audio encoder (default: the bundle's preference; unset = none) */
+  /** Backend for the audio encoder, if the bundle has one (default: 'cpu', unless the bundle names another) */
   audioBackend?: Backend;
   /**
    * Longest input, in tokens, the encoder is prepared for. Picks the

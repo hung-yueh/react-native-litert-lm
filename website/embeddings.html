@@ -235,14 +235,14 @@ export type EmbeddingInput = string | MultimodalPart[];</div>
         <tr>
           <td><code>visionBackend</code></td>
           <td><code>Backend</code></td>
-          <td>the bundle's</td>
-          <td>Backend for the image encoder. Unset: the backend the bundle declares, or no image encoder when it declares none.</td>
+          <td><code>'cpu'</code></td>
+          <td>Backend for the image encoder, if the bundle has one. Unset: the CPU, unless the bundle names another backend this device has.</td>
         </tr>
         <tr>
           <td><code>audioBackend</code></td>
           <td><code>Backend</code></td>
-          <td>the bundle's</td>
-          <td>Backend for the audio encoder. Unset: the backend the bundle declares, or no audio encoder when it declares none.</td>
+          <td><code>'cpu'</code></td>
+          <td>Backend for the audio encoder, if the bundle has one. Unset: the CPU, unless the bundle names another backend this device has.</td>
         </tr>
         <tr>
           <td><code>maxInputLength</code></td>

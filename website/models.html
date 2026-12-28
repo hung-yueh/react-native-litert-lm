@@ -224,7 +224,7 @@ getDeviceInfo();        // platform, SoC, memory, GPU availability</code></pre>
   <h3 id="inspectmodel">inspectModel(pathOrUrl)</h3>
   <div class="sig">function inspectModel(pathOrUrl: string): Promise&lt;ModelInfo&gt;</div>
   <p>
-    Reads a bundle's metadata — model type, input modalities, context limit,
+    Reads a bundle's metadata — model type, input modalities, default context,
     declared backends, NPU target, sampler defaults, minimum runtime —
     without creating an engine. It accepts a local path, a
     <code>file://</code> URI, or the URL of a model that is already
@@ -233,15 +233,7 @@ getDeviceInfo();        // platform, SoC, memory, GPU availability</code></pre>
     <a href="#resolve-model"><code>ModelRegistry.resolveModel()</code></a>
     first.
   </p>
-  <div class="note">
-    <span class="note-label">Note</span>
-    <p>
-      Inspection is cheap, but not free for multimodal bundles: the engine
-      also reads the vision encoder's sections (hundreds of MB, briefly in
-      memory). Readings are cached per file version, so the
-      <code>loadModel()</code> that follows doesn't repeat the work.
-    </p>
-  </div>
+  <p>It takes milliseconds: the weights aren't read.</p>
 
   <h3 id="modelinfo">ModelInfo</h3>
   <p>
@@ -386,7 +378,7 @@ await llm.loadModel(path, { backend });</code></pre>
     <li><strong>The wrong kind of bundle</strong> rejects with <code>MODEL_TYPE_MISMATCH</code>: an embedding model in <code>createLLM()</code>, or an LLM in <code>createEmbedder()</code>.</li>
     <li><strong>A bundle that needs a newer engine</strong> rejects with <code>RUNTIME_TOO_OLD</code>: its <code>minRuntimeVersion</code> is compared with <code>LITERT_LM_VERSION</code>, the engine this package ships (<code>"0.21.0"</code>).</li>
     <li><strong>With <code>backend</code> omitted</strong>, the bundle's preferred backend that this device can run is used (CPU when the bundle declares none). A per-SoC NPU build on another phone rejects with <code>UNSUPPORTED</code>.</li>
-    <li><strong>Image and audio encoders</strong> load only if the bundle has them, on the backends it declares; <code>multimodal: false</code> keeps an engine text-only.</li>
+    <li><strong>Image and audio encoders</strong> load only if the bundle has them. They run on the CPU, whatever <code>backend</code> says, unless the bundle names another backend this device has. <code>multimodal: false</code> keeps an engine text-only.</li>
     <li><strong><code>maxContextTokens</code></strong> is not clamped. Since LiteRT-LM 0.19 a bundle declares its default context (<code>defaultContextTokens</code>; Gemma 4 E2B says 4096), not its maximum. The engine caps a fixed-size graph itself.</li>
     <li><strong><code>enableSpeculativeDecoding</code></strong> or a <code>speculativeDecodingMode</code> of <code>'on'</code> / <code>'adaptive'</code> on a bundle without a drafter loads without it.</li>
   </ul>
