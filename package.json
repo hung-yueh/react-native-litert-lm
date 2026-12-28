@@ -4,7 +4,8 @@
   "litertLm": {
     "version": "0.21.0",
     "androidMavenVersion": "0.21.0",
-    "iosGitTag": "v0.21.0"
+    "iosGitTag": "v0.21.0",
+    "iosSha256": "1bc82b9f478bd4dff4435adf8c23ebf499aa1891c44240a79476b916c7fa5ec5"
   },
   "description": "High-performance LLM inference for React Native using LiteRT-LM. Optimized for Gemma 4 and other on-device language models.",
   "license": "MIT",
@@ -39,17 +40,18 @@
   "files": [
     "src",
     "lib",
+    "!**/__tests__",
+    "!**/__mocks__",
     "core/package.json",
-    "android/src",
+    "android/src/main",
     "android/build.gradle",
     "android/consumer-rules.pro",
     "android/CMakeLists.txt",
-    "ios/**/*.swift",
-    "ios/**/*.mm",
-    "ios/**/*.m",
+    "ios/*.swift",
+    "ios/*.mm",
+    "ios/*.m",
     "cpp",
     "nitrogen/generated",
-    "scripts/postinstall.js",
     "scripts/framework-source.js",
     "scripts/download-ios-frameworks.sh",
     "react-native.config.js",
@@ -62,8 +64,7 @@
     "node": ">=22"
   },
   "scripts": {
-    "postinstall": "node scripts/postinstall.js",
-    "build": "tsc",
+    "build": "rm -rf lib && tsc",
     "typecheck": "tsc --noEmit",
     "test": "jest",
     "lint": "eslint .",

@@ -42,9 +42,9 @@ yarn-error.log*
 # Model files (large, should not be committed)
 *.litertlm
 
-# iOS frameworks (downloaded from the LiteRT-LM release on install)
+# iOS framework (`pod install` downloads it from the LiteRT-LM release)
 ios/Frameworks/
-# Temp download artifact from postinstall / download-ios-frameworks.sh
+# Temp download of scripts/download-ios-frameworks.sh
 .ios-frameworks-tmp.zip
 # Local clone of the LiteRT-LM source
 .litert-lm-build/

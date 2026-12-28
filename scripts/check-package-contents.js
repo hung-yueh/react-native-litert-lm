@@ -10,10 +10,10 @@
  *
  * References checked:
  *   - android/build.gradle: consumerProguardFiles, the CMake path, `apply from`
- *   - the podspec, and the files it `load`s
+ *   - the podspec, the files it `load`s and the scripts it runs, and what
+ *     shipped shell scripts take from their own folder
  *   - the entry points of package.json and of every nested package.json shipped
- *   - the files the postinstall script runs, and the relative requires of
- *     shipped JavaScript (tests and mocks aside)
+ *   - the relative requires of shipped JavaScript
  *
  * lib/ and nitrogen/generated/ are build output: run `npx nitrogen` and
  * `npm run build` first, as CI does.
@@ -35,7 +35,8 @@ function packedFiles() {
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'inherit'],
   });
-  return new Set(JSON.parse(out)[0].files.map((f) => f.path));
+  // An array up to npm 11, an object keyed by package name since npm 12
+  return new Set(Object.values(JSON.parse(out))[0].files.map((f) => f.path));
 }
 
 /** The packed path a reference names; entry points and requires may leave out the extension or name a directory. */
@@ -66,6 +67,12 @@ function references(packed) {
     add('React Native autolinking', '.', [podspec]);
     const text = fs.readFileSync(path.join(root, podspec), 'utf8');
     for (const m of text.matchAll(/^\s*load\s+['"]([^'"]+)['"]/gm)) add(`${podspec} load`, '.', [m[1]]);
+    for (const m of text.matchAll(/['"](scripts\/[^'"]+)['"]/g)) add(`${podspec} script`, '.', [m[1]]);
+  }
+
+  for (const file of [...packed].filter((p) => p.endsWith('.sh'))) {
+    const text = fs.readFileSync(path.join(root, file), 'utf8');
+    for (const m of text.matchAll(/\$SCRIPT_DIR\/([\w./-]*\w)/g)) add(file, path.posix.dirname(file), [m[1]]);
   }
 
   for (const manifest of [...packed].filter((p) => p === 'package.json' || p.endsWith('/package.json'))) {
@@ -76,11 +83,7 @@ function references(packed) {
     }
   }
 
-  const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
-  const postinstall = pkg.scripts?.postinstall ?? '';
-  add('package.json postinstall', '.', postinstall.split(/\s+/).filter((t) => /\.(c?js|sh)$/.test(t)));
-
-  for (const file of [...packed].filter((p) => /\.c?js$/.test(p) && !/(^|\/)__(tests|mocks)__\//.test(p))) {
+  for (const file of [...packed].filter((p) => /\.c?js$/.test(p))) {
     const text = fs.readFileSync(path.join(root, file), 'utf8');
     for (const m of text.matchAll(/require\(\s*['"](\.{1,2}\/[^'"]+)['"]\s*\)/g)) {
       add(`${file} require`, path.posix.dirname(file), [m[1]]);

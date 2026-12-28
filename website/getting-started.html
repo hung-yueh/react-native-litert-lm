@@ -96,6 +96,13 @@
 npx expo run:ios      # or run:android</code></pre>
   </div>
 
+  <p>
+    <code>pod install</code>, which <code>expo prebuild</code> runs for you,
+    also downloads the engine's iOS framework (100 MB) into
+    <code>node_modules</code>. After reinstalling <code>node_modules</code>,
+    run it again (<code>cd ios &amp;&amp; pod install</code>).
+  </p>
+
   <h3 id="bare">Bare React Native</h3>
   <p>On iOS, install the pods:</p>
   <div class="code">

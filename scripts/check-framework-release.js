@@ -3,13 +3,13 @@
  * check-framework-release.js
  *
  * Release-time guardrail. Verifies the prebuilt iOS framework asset actually
- * exists at the URL that consumers' postinstall will fetch, BEFORE this package
- * is published to npm. Wired into `prepublishOnly` so a missing / mis-named /
- * mis-tagged asset fails the maintainer's publish instead of silently breaking
- * every downstream macOS `npm install`.
+ * exists at the URL that consumers' `pod install` will fetch, BEFORE this
+ * package is published to npm. Wired into `prepublishOnly` so a missing /
+ * mis-named / mis-tagged asset fails the maintainer's publish instead of every
+ * downstream iOS build.
  *
- * Uses the same source of truth (scripts/framework-source.js) as postinstall,
- * so the URL checked here is exactly the URL fetched there.
+ * Uses the same source of truth (scripts/framework-source.js) as the download
+ * script, so the URL checked here is exactly the URL fetched there.
  *
  * Skips (with a warning, non-fatal) when SKIP_FRAMEWORK_RELEASE_CHECK=1, for
  * local dry-runs where the release asset isn't uploaded yet.
@@ -61,7 +61,7 @@ async function main() {
     console.error(
       `[react-native-litert-lm] ERROR: iOS framework asset "${ASSET_NAME}" is not available ` +
         `(HTTP ${status}) under release tag "${FRAMEWORK_TAG}".\n` +
-        `  Publishing now would break every macOS \`npm install\`.\n` +
+        `  Publishing now would break every \`pod install\`.\n` +
         `  Upload "${ASSET_NAME}" to the "${FRAMEWORK_TAG}" GitHub release, then retry,\n` +
         `  or set SKIP_FRAMEWORK_RELEASE_CHECK=1 to bypass (not recommended).`
     );

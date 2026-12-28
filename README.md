@@ -106,6 +106,8 @@ npx expo prebuild
 npx expo run:ios      # or run:android
 ```
 
+`pod install`, which `expo prebuild` runs for you, also downloads the engine's iOS framework (100 MB) into `node_modules`. After reinstalling `node_modules`, run it again (`cd ios && pod install`).
+
 **Bare React Native** — on iOS, run `cd ios && pod install`. On Android, change two lines in `android/build.gradle` (the Expo plugin does this for you):
 
 ```groovy

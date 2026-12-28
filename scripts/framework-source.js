@@ -2,7 +2,7 @@
  * framework-source.js
  *
  * Single source of truth for the prebuilt iOS framework artifact, shared by
- * scripts/postinstall.js, scripts/download-ios-frameworks.sh, and
+ * scripts/download-ios-frameworks.sh (which the podspec runs) and
  * scripts/check-framework-release.js, so the asset name, tag, and URL can never
  * drift between the install path and the release-time guardrail.
  *
@@ -16,6 +16,8 @@
  * Override the host/asset (e.g. to point at a private mirror) via env vars:
  *   LITERT_FRAMEWORK_REPO   (default: google-ai-edge/LiteRT-LM)
  *   LITERT_FRAMEWORK_ASSET  (default: CLiteRTLM.xcframework.zip)
+ *   LITERT_FRAMEWORK_SHA256 (default: `litertLm.iosSha256` in package.json;
+ *                            needed for a build of your own)
  */
 
 const path = require('path');
@@ -30,35 +32,18 @@ const ASSET_NAME = process.env.LITERT_FRAMEWORK_ASSET || 'CLiteRTLM.xcframework.
 /** Release tag the asset lives under — the LiteRT-LM engine git tag, e.g. "v0.12.0". */
 const FRAMEWORK_TAG = packageJson.litertLm.iosGitTag;
 
-const PACKAGE_ROOT = path.resolve(__dirname, '..');
-const FRAMEWORKS_DIR = path.join(PACKAGE_ROOT, 'ios', 'Frameworks');
+/** SHA-256 of the asset. Upstream can replace a release's files, so the tag alone doesn't pin them. */
+const ASSET_SHA256 = process.env.LITERT_FRAMEWORK_SHA256 || packageJson.litertLm.iosSha256;
+
+const FRAMEWORKS_DIR = path.resolve(__dirname, '..', 'ios', 'Frameworks');
 
 /** Fully-resolved download URL for the framework zip. */
 const ASSET_URL = `https://github.com/${GITHUB_REPO}/releases/download/${FRAMEWORK_TAG}/${ASSET_NAME}`;
 
-/**
- * Records which engine tag the extracted framework came from. Without it a
- * checkout that bumps `litertLm.iosGitTag` keeps silently linking the old
- * framework, because "frameworks already present" was the only skip check.
- */
-const STAMP_FILE = path.join(FRAMEWORKS_DIR, '.engine-tag');
-
-/** The engine tag of the installed framework, or null if absent/unstamped. */
-function installedFrameworkTag() {
-  try {
-    return require('fs').readFileSync(STAMP_FILE, 'utf8').trim() || null;
-  } catch {
-    return null;
-  }
-}
-
 module.exports = {
-  GITHUB_REPO,
   ASSET_NAME,
-  FRAMEWORK_TAG,
-  PACKAGE_ROOT,
-  FRAMEWORKS_DIR,
+  ASSET_SHA256,
   ASSET_URL,
-  STAMP_FILE,
-  installedFrameworkTag,
+  FRAMEWORK_TAG,
+  FRAMEWORKS_DIR,
 };

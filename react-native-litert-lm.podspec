@@ -23,10 +23,13 @@ Pod::Spec.new do |s|
     "nitrogen/generated/shared/c++/**/*.{hpp,cpp}",
   ]
 
-  # Prebuilt LiteRT-LM C engine (xcframework). Not shipped in the npm tarball;
-  # fetched on install by scripts/postinstall.js (asset/tag defined in
-  # scripts/framework-source.js). Manual/upstream fallback:
-  # scripts/download-ios-frameworks.sh.
+  # Prebuilt LiteRT-LM C engine (xcframework, 100 MB). It isn't in the npm
+  # tarball, and an npm install script is no place to fetch it: npm 12 and pnpm
+  # run none that the app hasn't approved. The script does nothing while the
+  # framework of the pinned engine is there, so it can run on every evaluation.
+  unless system('bash', File.join(__dir__, 'scripts/download-ios-frameworks.sh'))
+    raise 'could not download the LiteRT-LM iOS framework, for the reason printed above'
+  end
   s.vendored_frameworks = 'ios/Frameworks/CLiteRTLM.xcframework'
 
   s.pod_target_xcconfig = {
