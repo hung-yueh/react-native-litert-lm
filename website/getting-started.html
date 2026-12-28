@@ -123,27 +123,30 @@ npx expo run:ios      # or run:android</code></pre>
 }</code></pre>
   </div>
 
-  <h3 id="android-litert">Android apps that also use LiteRT</h3>
+  <h3 id="android-litert">Android apps that also use LiteRT or TensorFlow Lite</h3>
   <p>
     LiteRT-LM 0.21.0 brings in <code>litert-ynnpack:2.5.0</code>, which has
-    the same <code>org.tensorflow.lite</code> classes as <code>litert</code>.
-    If your app also depends on <code>com.google.ai.edge.litert:litert</code>,
-    the build fails with duplicate classes. In the <code>build.gradle</code>
-    that declares it, replace <code>litert</code> with
-    <code>litert-ynnpack:2.5.0</code>, and exclude <code>litert</code> from
-    <code>litert-gpu</code>:
+    the same <code>org.tensorflow.lite</code> classes as
+    <code>com.google.ai.edge.litert:litert</code>. If your app or one of its
+    libraries brings in <code>litert</code> as well (MediaPipe Tasks 1.5.0
+    does), the build fails with duplicate classes. Let one take the other's
+    place:
   </p>
   <div class="code">
-    <div class="code-head"><span>build.gradle</span></div>
-    <pre><code>dependencies {
-    // in place of com.google.ai.edge.litert:litert
-    implementation("com.google.ai.edge.litert:litert-ynnpack:2.5.0")
-    // only if you use litert-gpu
-    implementation("com.google.ai.edge.litert:litert-gpu:2.5.0") {
-        exclude group: "com.google.ai.edge.litert", module: "litert"
+    <div class="code-head"><span>android/app/build.gradle</span></div>
+    <pre><code>configurations.configureEach {
+    resolutionStrategy.dependencySubstitution {
+        substitute module("com.google.ai.edge.litert:litert") using module("com.google.ai.edge.litert:litert-ynnpack:2.5.0")
     }
 }</code></pre>
   </div>
+  <p>
+    The older <code>org.tensorflow:tensorflow-lite</code> has the same classes
+    and has to go: use LiteRT in its place.
+    <code>react-native-fast-tflite</code> (up to 3.0.1) can't be used in the
+    same app: it needs a library that LiteRT 2 no longer has, and the app stops
+    at launch.
+  </p>
 
   <h2 id="entitlements">iOS entitlement for large models</h2>
   <p>

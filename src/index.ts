@@ -242,19 +242,19 @@ export function checkMultimodalSupport(): string | undefined {
 }
 
 /**
- * Download URL for the Gemma 4 E2B IT model (2.58 GB).
+ * Download URL for the Gemma 4 E2B IT model (2.48 GB).
  * Public — no HuggingFace account required.
  */
 export const GEMMA_4_E2B_IT =
-  "https://huggingface.co/litert-community/gemma-4-E2B-it-litert-lm/resolve/main/gemma-4-E2B-it.litertlm";
+  "https://huggingface.co/litert-community/gemma-4-E2B-it-litert-lm/resolve/ee5aff3ceb300961612fa38b314dd4ff8dfabea0/gemma-4-E2B-it.litertlm";
 
 /**
- * Download URL for the Gemma 4 E4B IT model (3.65 GB).
+ * Download URL for the Gemma 4 E4B IT model (3.49 GB).
  * Higher quality than E2B but requires more device memory.
  * Public — no HuggingFace account required.
  */
 export const GEMMA_4_E4B_IT =
-  "https://huggingface.co/litert-community/gemma-4-E4B-it-litert-lm/resolve/main/gemma-4-E4B-it.litertlm";
+  "https://huggingface.co/litert-community/gemma-4-E4B-it-litert-lm/resolve/80a37bb066c198b9464c839124b8541c33d5463f/gemma-4-E4B-it.litertlm";
 
 /**
  * Download URL for EmbeddingGemma 2 Text 270M (165 MB): text-only, 768-dim
@@ -262,7 +262,7 @@ export const GEMMA_4_E4B_IT =
  * Public — no Hugging Face account required. Load with `createEmbedder()`.
  */
 export const EMBEDDING_GEMMA_2_TEXT_270M =
-  "https://huggingface.co/litert-community/embeddinggemma-2-text-270m-litert-lm/resolve/main/embeddinggemma-2-text-270m.litertlm";
+  "https://huggingface.co/litert-community/embeddinggemma-2-text-270m-litert-lm/resolve/8c9f652b5233a80313d5c848f3656e492cf0397f/embeddinggemma-2-text-270m.litertlm";
 
 /**
  * Download URL for EmbeddingGemma 2 740M (485 MB): text, images and audio in
@@ -270,7 +270,7 @@ export const EMBEDDING_GEMMA_2_TEXT_270M =
  * required. Load with `createEmbedder()`.
  */
 export const EMBEDDING_GEMMA_2_740M =
-  "https://huggingface.co/litert-community/embeddinggemma-2-740m-litert-lm/resolve/main/embeddinggemma-2-740m.litertlm";
+  "https://huggingface.co/litert-community/embeddinggemma-2-740m-litert-lm/resolve/86b903a293f96d042bb92e1b7af333d94114458f/embeddinggemma-2-740m.litertlm";
 
 /**
  * Download URL for Liquid AI's LFM2.5 1.2B Instruct (736 MB, int4) — a small,
@@ -283,4 +283,4 @@ export const EMBEDDING_GEMMA_2_740M =
  * Public — no Hugging Face account required.
  */
 export const LFM2_5_1_2B_INSTRUCT =
-  "https://huggingface.co/litert-community/LFM2.5-1.2B-Instruct/resolve/main/LFM2.5-1.2B-Instruct_int4.litertlm";
+  "https://huggingface.co/litert-community/LFM2.5-1.2B-Instruct/resolve/d23bed4d8871e970d9d4d7de087377a90ecb1b4e/LFM2.5-1.2B-Instruct_int4.litertlm";

@@ -14,7 +14,7 @@ Five lines to a Gemma 4 answer:
 import { createLLM, GEMMA_4_E2B_IT } from "react-native-litert-lm";
 
 const llm = createLLM();
-await llm.loadModel(GEMMA_4_E2B_IT); // downloads 2.58 GB once, then cached
+await llm.loadModel(GEMMA_4_E2B_IT); // downloads 2.48 GB once, then cached
 console.log(await llm.execute([{ type: "text", text: "What is the capital of France?" }]));
 llm.unload(); // frees the engine; llm stays reusable
 ```
@@ -122,18 +122,17 @@ buildscript {
 }
 ```
 
-**Android apps that also use LiteRT** — LiteRT-LM 0.21.0 brings in `litert-ynnpack:2.5.0`, which has the same `org.tensorflow.lite` classes as `litert`. If your app also depends on `com.google.ai.edge.litert:litert`, the build fails with duplicate classes. In the `build.gradle` that declares it, replace `litert` with `litert-ynnpack:2.5.0`, and exclude `litert` from `litert-gpu`:
+**Android apps that also use LiteRT or TensorFlow Lite** — LiteRT-LM 0.21.0 brings in `litert-ynnpack:2.5.0`, which has the same `org.tensorflow.lite` classes as `com.google.ai.edge.litert:litert`. If your app or one of its libraries brings in `litert` as well (MediaPipe Tasks 1.5.0 does), the build fails with duplicate classes. Let one take the other's place, in `android/app/build.gradle`:
 
 ```groovy
-dependencies {
-    // in place of com.google.ai.edge.litert:litert
-    implementation("com.google.ai.edge.litert:litert-ynnpack:2.5.0")
-    // only if you use litert-gpu
-    implementation("com.google.ai.edge.litert:litert-gpu:2.5.0") {
-        exclude group: "com.google.ai.edge.litert", module: "litert"
+configurations.configureEach {
+    resolutionStrategy.dependencySubstitution {
+        substitute module("com.google.ai.edge.litert:litert") using module("com.google.ai.edge.litert:litert-ynnpack:2.5.0")
     }
 }
 ```
+
+The older `org.tensorflow:tensorflow-lite` has the same classes and has to go: use LiteRT in its place. `react-native-fast-tflite` (up to 3.0.1) can't be used in the same app: it needs a library that LiteRT 2 no longer has, and the app stops at launch.
 
 > Only ARM devices/simulators are supported. x86_64 Android emulators are not.
 
@@ -251,7 +250,7 @@ Estimate *before downloading anything* to drive a model picker, and pass `{ forc
 import { estimateMemory } from "react-native-litert-lm";
 
 const estimate = estimateMemory({
-  modelFileSizeBytes: 2.58e9,
+  modelFileSizeBytes: 2.48e9,
   availableMemoryBytes: llm.getMemoryUsage().availableMemoryBytes,
   config: { backend: "gpu", maxContextTokens: 4096 },
 });
@@ -450,6 +449,12 @@ await llm.execute([{ type: 'text', text: 'Pick a priority.' }], undefined, {
 `responseSchema` takes precedence when both are set. Using either without
 `enableStructuredOutput` rejects with a clear error.
 
+Two limits of LiteRT-LM 0.21: on LFM2.5, and probably on Qwen and Phi-4 Mini, a
+regex or an enum value that needs a space can't be matched, and the reply runs
+on to its token limit. On iOS, `enableStructuredOutput` also checks the names of
+tools and their parameters: they must start with a letter or `_` and hold only
+letters, digits, `_`, `.` and `-`, or every message rejects with `INVALID_INPUT`.
+
 ### Generation controls (thinking, anti-repetition)
 
 Per message via `ExecuteOptions` (both platforms, LiteRT-LM 0.15+):
@@ -518,7 +523,7 @@ const query = await embedder.embed(EmbeddingTask.searchQuery("when is my flight?
 const best = topK(query, index, 3); // [{ index, score }], best first
 ```
 
-- **Prompts matter.** EmbeddingGemma 2 was trained with task prompts: `EmbeddingTask.searchQuery` for queries and `EmbeddingTask.document` (a string, or `{ title, text }`) for what you search. `questionAnswering`, `factChecking`, `codeRetrieval`, `classification`, `clustering` and `sentenceSimilarity` cover the other tasks. Images and audio take no prompt; pass them as parts.
+- **Prompts matter.** EmbeddingGemma 2 was trained with task prompts: `EmbeddingTask.searchQuery` for queries and `EmbeddingTask.document` (a string, or `{ title, text }`) for what you search. `questionAnswering`, `factChecking`, `codeRetrieval`, `classification`, `clustering` and `sentenceSimilarity` cover the other tasks. Images and audio take no prompt; pass them as parts, a few per `embedBatch()` call: a batch of media is held in memory whole and is no faster than single calls.
 - **Vectors are `Float32Array`s** over native memory, with no JSON on the way. `cosineSimilarity`, `dotProduct`, `normalize` and `topK` work on them in plain JS, which is plenty for the thousands of vectors an on-device index holds.
 - **`outputSize`** truncates to 512, 256 or 128 dimensions (close to lossless down to 256), and the engine re-normalizes after truncating. Compare only vectors of the same size.
 - **`maxInputLength`** picks the smallest compiled input that fits (128–8192 tokens): less memory, faster calls. Without it, both models take up to 1,024 tokens. A longer text rejects with `INVALID_INPUT`, and in `embedBatch()` so does the whole batch.
@@ -533,15 +538,17 @@ The exported constants are **public, no auth required**. Pass any of them to `us
 
 | Constant | Model | Size | Min RAM |
 | --- | --- | --- | --- |
-| `GEMMA_4_E2B_IT` | Gemma 4 E2B — text, image, audio; tools and thinking | 2.58 GB | 4 GB+ |
-| `GEMMA_4_E4B_IT` | Gemma 4 E4B — higher quality | 3.65 GB | 6 GB+ |
+| `GEMMA_4_E2B_IT` | Gemma 4 E2B — text, image, audio; tools and thinking | 2.48 GB | 4 GB+ |
+| `GEMMA_4_E4B_IT` | Gemma 4 E4B — higher quality | 3.49 GB | 6 GB+ |
 | `LFM2_5_1_2B_INSTRUCT` | Liquid AI LFM2.5 1.2B Instruct — a fast small chat model, CPU | 736 MB | 3 GB+ |
 | `EMBEDDING_GEMMA_2_TEXT_270M` | EmbeddingGemma 2 — text embeddings | 165 MB | 2 GB+ |
 | `EMBEDDING_GEMMA_2_740M` | EmbeddingGemma 2 — text, image and audio embeddings | 485 MB | 3 GB+ |
 
 Gemma 4 E2B, LFM2.5 and both EmbeddingGemma 2 models were verified end to end on the iOS simulator and an Android emulator for this release. LFM2.5 is under the [LFM Open License](https://huggingface.co/LiquidAI/LFM2.5-1.2B-Instruct/blob/main/LICENSE), not Apache; check its commercial terms.
 
-> **`GEMMA_3N_E2B_IT_INT4` was removed in 0.9.0**, with the `GEMMA_3N_E2B` / `GEMMA_3N_E4B` identifiers. Use `GEMMA_4_E2B_IT`: it is smaller (2.58 GB) and adds audio, tool calling and thinking. A Gemma 3n file already on the device still loads: pass its path to `loadModel()`.
+The first load also writes the engine's caches beside the model, which can take almost as much space again (more than 1 GB for Gemma 4 E2B). Check that the phone has room for both: the engine ends the app when it can't write them. `deleteModel()` and `ModelRegistry.deleteFile()` delete the caches with the model.
+
+> **`GEMMA_3N_E2B_IT_INT4` was removed in 0.9.0**, with the `GEMMA_3N_E2B` / `GEMMA_3N_E4B` identifiers. Use `GEMMA_4_E2B_IT`: it is smaller (2.48 GB) and adds audio, tool calling and thinking. A Gemma 3n file already on the device still loads: pass its path to `loadModel()`.
 
 > **iOS:** models over ~2 GB need the [Extended Virtual Addressing entitlement](#ios-entitlements) — that includes both Gemma 4 models above. LFM2.5 and the embedding models fit without it.
 
@@ -593,7 +600,7 @@ Lower-level pieces are exported too, so you can drive the steps yourself: `fetch
 | `forceLoad` | `false` | Skip the pre-flight memory check |
 | `exactStats` | `false` | `getStats()` reports the engine's numbers for each message instead of estimates (about 4 characters per token); what it costs is on the [docs site](https://litert.dev/inference.html#getstats) |
 | memory tuning | — | `numThreads`, `prefillChunkSize`, `activationDataType`, `maxVisionTokensPerImage`, `gpu.metalResidencySet`, `loraPath` — see [Tuning knobs](#tuning-knobs) |
-| `singleThreadedExecution` | `false` | One engine thread, for debugging and reproducibility (iOS) |
+| `singleThreadedExecution` | `false` | One engine thread, for debugging and reproducibility (iOS). A message can't be cancelled then: a reset, `unload()` or `close()` waits for its reply |
 
 **Inference:** `execute(parts, onToken?, options?)`, `executeWithEvents(parts, onEvent, options?)`. The older `sendMessage*` family is deprecated: it still works, warns once, and goes in 1.0.
 

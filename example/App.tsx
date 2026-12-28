@@ -56,8 +56,8 @@ const TEST_AUDIO_ASSET = require("./test.wav");
 const MODELS = {
   gemma4: {
     label: "Gemma 4 E2B",
-    size: "2.6 GB",
-    sizeBytes: 2_580_000_000,
+    size: "2.5 GB",
+    sizeBytes: 2_481_831_936,
     url: GEMMA_4_E2B_IT,
     fileName: "gemma-4-E2B-it.litertlm",
   },
