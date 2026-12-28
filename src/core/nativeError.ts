@@ -147,7 +147,10 @@ export function errorCodeForStatus(
     case "UNIMPLEMENTED":
       return "UNSUPPORTED";
     case "NOT_FOUND":
-      return phase === "load" || phase === "inspect" ? "MODEL_NOT_FOUND" : "INVALID_INPUT";
+      // Native code names a missing model file itself. From the engine this is
+      // a part missing inside a bundle that exists, such as a speech model's
+      // LLM metadata.
+      return phase === "load" || phase === "inspect" ? defaultCodeFor(phase) : "INVALID_INPUT";
     case "INVALID_ARGUMENT":
     case "OUT_OF_RANGE":
     case "FAILED_PRECONDITION":

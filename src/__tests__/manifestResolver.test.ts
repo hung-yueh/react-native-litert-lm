@@ -180,32 +180,17 @@ describe("mergeStreamChannels", () => {
     expect(channels).toContainEqual({ type: "thinking", start: "<think>", end: "</think>" });
   });
 
-  it("lets a 0.1.1 declared tool-call channel override the default markers", () => {
+  it("keeps the markers native writes when a 0.1.1 manifest declares a tool channel", () => {
     const m = lfmLike();
     m.model.capabilities = {
-      ...m.model.capabilities,
-      channels: [
-        { name: "thought", start: "<think>", end: "</think>", is_reasoning: true },
-        { name: "tool_call", start: "<function>", end: "</function>" },
-      ],
+      thinking: { declared: true, channel: { start: "<think>", end: "</think>" } },
+      channels: [{ name: "tool_call", start: "<|tool_call>", end: "<tool_call|>" }],
     };
-    const channels = mergeStreamChannels(m);
-    expect(channels).toContainEqual({ type: "toolCall", start: "<function>", end: "</function>" });
-    expect(channels).toContainEqual({ type: "thinking", start: "<think>", end: "</think>" });
-    expect(declaredChannels(m)).toHaveLength(2);
-  });
-
-  it("keeps capabilities.thinking markers when channels declares only tool_call", () => {
-    // A 0.1.1 manifest may declare a partial channel list; the thinking
-    // markers in capabilities must still land or reasoning leaks into tokens.
-    const m = lfmLike();
-    m.model.capabilities = {
-      ...m.model.capabilities,
-      channels: [{ name: "tool_call", start: "<function>", end: "</function>" }],
-    };
-    const channels = mergeStreamChannels(m);
-    expect(channels).toContainEqual({ type: "toolCall", start: "<function>", end: "</function>" });
-    expect(channels).toContainEqual({ type: "thinking", start: "<think>", end: "</think>" });
+    expect(declaredChannels(m)).toHaveLength(1);
+    expect(mergeStreamChannels(m)).toEqual([
+      { type: "toolCall", start: "<tool_call>", end: "</tool_call>" },
+      { type: "thinking", start: "<think>", end: "</think>" },
+    ]);
   });
 
   it("returns the defaults untouched for a manifest declaring nothing", () => {
@@ -261,6 +246,55 @@ describe("manifestPlatformFor", () => {
     const mac = resolutionFor(lfmLike(), { platform: manifestPlatformFor("macos") });
     expect(mac?.file).toBe("LFM2.5-1.2B-Instruct_int4_gpu.litertlm");
     expect(mac?.reason).toContain("recommended for macos");
+  });
+});
+
+describe("files made for something else", () => {
+  const repoOf = (...variants: object[]): Manifest =>
+    parseManifest({
+      manifest_schema: "0.1.6",
+      repo: "litert-community/some-model",
+      generated: "2026-12-24",
+      model: { display_name: "Some model" },
+      variants,
+    });
+  const general = { file: "m_int4.litertlm", size_bytes: 3e9, quantization: "int4", backends: ["cpu", "gpu"] };
+  const macOnly = {
+    file: "m_mac_gpu.litertlm",
+    size_bytes: 2e9,
+    quantization: "int4",
+    platforms: ["macos"],
+    backends: ["gpu"],
+  };
+  const npuOnly = { file: "m_Tensor_G6.litertlm", size_bytes: 1e9, quantization: "int8", backends: ["npu"] };
+
+  it.each([
+    ["ios", "m_int4.litertlm"],
+    ["android", "m_int4.litertlm"],
+    [undefined, "m_int4.litertlm"],
+    ["macos", "m_mac_gpu.litertlm"],
+  ] as const)("on %s, a smaller Mac-only file: %s", (platform, file) => {
+    expect(resolveVariant(repoOf(general, macOnly), { platform })?.file).toBe(file);
+  });
+
+  it("finds no GPU file for a phone when only the Mac's lists the GPU", () => {
+    const m = repoOf({ ...general, backends: ["cpu"] }, macOnly);
+    expect(resolveVariant(m, { platform: "ios", backend: "gpu" })).toBeNull();
+    expect(resolveVariant(m, { platform: "macos", backend: "gpu" })?.file).toBe("m_mac_gpu.litertlm");
+  });
+
+  it("ignores `platforms` in a repo that has nothing else", () => {
+    expect(resolveVariant(repoOf(macOnly), { platform: "ios" })?.file).toBe("m_mac_gpu.litertlm");
+  });
+
+  it("picks a file for one chip's NPU only when asked for the NPU", () => {
+    const m = repoOf(general, npuOnly);
+    expect(resolutionFor(m, { platform: "android" })?.file).toBe("m_int4.litertlm");
+    expect(resolutionFor(m, { platform: "android", backend: "npu" })).toMatchObject({
+      file: "m_Tensor_G6.litertlm",
+      backend: "npu",
+    });
+    expect(resolutionFor(repoOf(npuOnly), { platform: "android" })?.file).toBe("m_Tensor_G6.litertlm");
   });
 });
 

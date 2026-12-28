@@ -77,7 +77,8 @@
     (<code>john-rocky/hf-to-litertlm</code> <code>readers/ts</code>, v0.2.0)
     with <code>resolve</code> renamed to <code>resolveVariant</code>, plus an
     optional <code>signal</code> and a status-carrying error on
-    <code>fetchManifest</code>. Apart from <code>fetchManifest</code>, it is
+    <code>fetchManifest</code>, and the <code>platforms</code> rule of its
+    v0.2.4. Apart from <code>fetchManifest</code>, it is
     dependency-free and IO-free.
   </p>
 
@@ -284,8 +285,8 @@ if (resolution) {
     Merge the manifest's declared channels <em>over</em> the package defaults,
     by type. <code>createLLM({ streamChannels })</code> replaces the whole
     array, so handing it only the manifest's thinking markers would silently
-    drop tool-call parsing; this merge keeps every default channel the manifest
-    doesn't redeclare.
+    drop tool-call parsing; this merge replaces the thinking markers and keeps
+    the rest.
   </p>
 
   <h3 id="parse-manifest">parseManifest</h3>
@@ -475,6 +476,7 @@ if (resolution) {
         <tr><td><code>file</code></td><td><code>string</code></td><td>File name inside the repo. A <code>/</code> in it is preserved: each path segment is encoded separately, so a repo that nests variants in subfolders keeps its structure.</td></tr>
         <tr><td><code>sha256?</code></td><td><code>string</code></td><td>Checksum for verifying the download.</td></tr>
         <tr><td><code>size_bytes?</code></td><td><code>number</code></td><td>File size. Also the tiebreaker: the smallest variant wins ties, and a variant without it sorts last.</td></tr>
+        <tr><td><code>platforms?</code></td><td><code>ManifestPlatform[]</code></td><td>The platforms this file is made for (0.1.6+), such as a Mac-only GPU build. Without it, the file is for every platform.</td></tr>
         <tr><td><code>quantization</code></td><td><code>string</code></td><td>Quantization label from the converter, e.g. <code>"int4"</code>.</td></tr>
         <tr><td><code>backends</code></td><td><code>Backend[]</code></td><td>Backends this file is verified to GENERATE on — not merely load. The resolver never returns a backend absent from this list. <code>parseManifest()</code> requires at least one.</td></tr>
         <tr><td><code>default_backend?</code></td><td><code>Backend</code></td><td>Used when no backend was requested and no recommendation matched — and only if it is itself listed in <code>backends</code>.</td></tr>
@@ -535,7 +537,7 @@ if (resolution) {
     <table>
       <thead><tr><th>Field</th><th>Type</th><th>Meaning</th></tr></thead>
       <tbody>
-        <tr><td><code>name</code></td><td><code>string</code></td><td>Channel name as declared by the bundle, e.g. <code>"thought"</code> or <code>"tool_call"</code>. It decides which event type the channel maps to — see <a href="#stream-channel-merge">stream channels</a>.</td></tr>
+        <tr><td><code>name</code></td><td><code>string</code></td><td>Channel name as declared by the bundle, e.g. <code>"thought"</code>. It decides whether the channel's text is thinking — see <a href="#stream-channel-merge">stream channels</a>.</td></tr>
         <tr><td><code>start</code></td><td><code>string</code></td><td>Opening marker, verbatim (whitespace included).</td></tr>
         <tr><td><code>end</code></td><td><code>string</code></td><td>Closing marker, verbatim (whitespace included).</td></tr>
         <tr><td><code>is_reasoning?</code></td><td><code>boolean</code></td><td>Marks the channel as reasoning content — maps it to <code>thinking</code> regardless of its name.</td></tr>
@@ -608,6 +610,10 @@ variant with backends [&lt;backends&gt;] has no file (schema requires it)</code>
   </p>
   <ol>
     <li>
+      A variant that names <code>platforms</code> competes only on those. When
+      that would leave no variant at all, the field is ignored.
+    </li>
+    <li>
       An explicit <code>backend</code> request is a filter, not a score: only
       variants listing it compete, the result keeps that backend, and
       <code>resolveVariant()</code> returns <code>null</code> when no variant
@@ -655,6 +661,15 @@ variant with backends [&lt;backends&gt;] has no file (schema requires it)</code>
     the repo lists that backend — asking for <code>"npu"</code> in a CPU-only
     repo, say — the resolution is <code>null</code>, silently, and you fall
     back to your own loading path. Nothing is substituted.
+  </p>
+  <p>
+    A file whose only backend is <code>"npu"</code> is compiled for one chip.
+    <code>resolveFromManifest()</code> and <code>resolutionFor()</code> pick one
+    only when you ask for <code>backend: "npu"</code>, or when the repo has
+    nothing else. The manifest doesn't say which chip in a form code can check,
+    so compare the resolution's <code>file</code> and <code>notes</code> with
+    <a href="models.html#getdeviceinfo"><code>getDeviceInfo().socModel</code></a>
+    before you download it.
   </p>
   <p>
     Without a <code>backend</code> request, the backend comes from the winning
@@ -726,21 +741,15 @@ variant with backends [&lt;backends&gt;] has no file (schema requires it)</code>
       <code>thinking</code>.
     </li>
     <li>
-      For each declared channel (0.1.1+), map it to an event type:
-      <code>is_reasoning</code>, or a name of <code>thought</code> or
-      <code>thinking</code>, maps to <code>thinking</code>; a name containing
-      <code>tool</code> maps to <code>toolCall</code>. Anything else is skipped
-      — this package has no event type for it yet.
+      A declared channel (0.1.1+) with <code>is_reasoning</code>, or named
+      <code>thought</code> or <code>thinking</code>, replaces the
+      <code>thinking</code> markers. Without one, the
+      <code>capabilities.thinking</code> markers do.
     </li>
     <li>
-      A mapped channel replaces the default entry of that type; every type the
-      manifest doesn't redeclare keeps its default markers.
-    </li>
-    <li>
-      Whenever the declared list doesn't cover <code>thinking</code> — a 0.1.0
-      manifest declaring no channel set at all, or a 0.1.1 manifest declaring
-      only a tool channel — the <code>capabilities.thinking</code> markers fill
-      in, and the default <code>toolCall</code> entry survives untouched.
+      Other channels change nothing. The <code>toolCall</code> markers stay the
+      default ones even when the manifest declares a tool channel, because the
+      library writes every call the engine parsed in those.
     </li>
   </ul>
 

@@ -12,8 +12,8 @@
  * The core reader (parse/resolve) is vendored from the reference TypeScript
  * reader (john-rocky/hf-to-litertlm `readers/ts`, v0.2.0) with `resolve`
  * renamed to `resolveVariant`, plus an optional `signal` and a
- * status-carrying error on `fetchManifest`; it is dependency-free and,
- * apart from `fetchManifest`, IO-free. The
+ * status-carrying error on `fetchManifest`, and the `platforms` rule of its
+ * v0.2.4; it is dependency-free and, apart from `fetchManifest`, IO-free. The
  * react-native layer (`resolveFromManifest`, `mergeStreamChannels`) is at the
  * bottom. This module deliberately does not import react-native — `index.ts`
  * injects `Platform.OS` as the default platform.
@@ -62,6 +62,8 @@ export interface ManifestVariant {
   sha256?: string;
   size_bytes?: number;
   quantization: string;
+  /** The platforms this file is made for (0.1.6+); absent: every platform. */
+  platforms?: ManifestPlatform[];
   /** Backends this file is verified to GENERATE on — not merely load. */
   backends: Backend[];
   default_backend?: Backend;
@@ -224,6 +226,8 @@ interface ScoredVariant {
  * Pick the variant + backend for a device. Manifest v0.1 algorithm,
  * deterministic — identical to the reference readers:
  *
+ * 0. A variant that names `platforms` competes only on those, unless that
+ *    would leave none.
  * 1. An explicit `backend` request is a filter, not a score: only variants
  *    listing it compete, the result keeps that backend, and resolveVariant()
  *    returns null when no variant lists it — it never substitutes another
@@ -242,10 +246,13 @@ export function resolveVariant(
   opts: ResolveVariantOptions = {},
 ): VariantResolution | null {
   const requested = opts.backend;
+  const made = manifest.variants.filter(
+    (v) => !v.platforms || (opts.platform !== undefined && v.platforms.includes(opts.platform)),
+  );
   // A variant listing no backends is unloadable and never a candidate.
   // parseManifest() rejects the shape outright; this guard covers hand-built
   // manifests so the pick below can never fabricate a backend.
-  const candidates = manifest.variants.filter((v) =>
+  const candidates = (made.length > 0 ? made : manifest.variants).filter((v) =>
     requested ? v.backends.includes(requested) : v.backends.length > 0,
   );
   if (candidates.length === 0) {
@@ -333,17 +340,13 @@ export function declaredChannels(manifest: Manifest): DeclaredChannel[] {
 // ─── react-native layer ─────────────────────────────────────────────────────
 
 /**
- * Map a manifest-declared channel to a StreamEventType, or null when this
- * package has no event type for it yet.
+ * Map a manifest-declared channel to a StreamEventType, or null for one that
+ * doesn't change how a reply is parsed. That includes tool channels: native
+ * code writes every call the engine parsed in the default `<tool_call>`
+ * markers.
  */
 function streamTypeFor(c: DeclaredChannel): StreamChannel["type"] | null {
-  if (c.is_reasoning || c.name === "thought" || c.name === "thinking") {
-    return "thinking";
-  }
-  if (c.name.includes("tool")) {
-    return "toolCall";
-  }
-  return null;
+  return c.is_reasoning || c.name === "thought" || c.name === "thinking" ? "thinking" : null;
 }
 
 /**
@@ -375,8 +378,8 @@ export function mergeStreamChannels(
   if (!declaredThinking) {
     // capabilities.thinking fills in whenever the channel list doesn't cover
     // thinking: 0.1.0 manifests declare markers only there, and a 0.1.1
-    // manifest may declare a partial list (e.g. tool_call only) while still
-    // carrying thinking markers in capabilities.
+    // manifest may declare a partial list (e.g. a tool channel only) while
+    // still carrying thinking markers in capabilities.
     const t = thinkingMarkers(manifest);
     if (t) {
       merged.set("thinking", { type: "thinking", start: t.start, end: t.end });
@@ -473,7 +476,13 @@ export function resolutionFor(
   manifest: Manifest,
   opts: ResolveFromManifestOptions = {},
 ): ManifestResolution | null {
-  const r = resolveVariant(manifest, opts);
+  // A file for the NPU alone runs only on the chip it was compiled for, which
+  // a manifest names in prose at most: never a default pick
+  const general = manifest.variants.filter((v) => v.backends.some((b) => b !== "npu"));
+  const r = resolveVariant(
+    opts.backend === "npu" || general.length === 0 ? manifest : { ...manifest, variants: general },
+    opts,
+  );
   if (!r) {
     return null;
   }
