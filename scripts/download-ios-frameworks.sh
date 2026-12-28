@@ -28,13 +28,16 @@ fi
 echo "[LiteRT-LM] Downloading prebuilt iOS engine (100 MB) from Google's release:"
 echo "   ${RELEASE_URL}"
 
-TMP_ZIP="$(mktemp)"
-trap 'rm -f "$TMP_ZIP"' EXIT
+# Made complete beside its place, then moved there: two `pod install`s can run at once
+TMP_DIR="$(mktemp -d "$(dirname "$OUTPUT_DIR")/.engine.XXXXXX")"
+trap 'rm -rf "$TMP_DIR"' EXIT
+TMP_ZIP="$TMP_DIR/engine.zip"
 
 if curl -fsSL -o "$TMP_ZIP" "$RELEASE_URL" && echo "$SHA256  $TMP_ZIP" | shasum -a 256 -c -; then
+  unzip -q "$TMP_ZIP" -d "$TMP_DIR/Pods"
+  echo "$PINNED_TAG" > "$TMP_DIR/Pods/$(basename "$STAMP_FILE")"
   rm -rf "$OUTPUT_DIR"
-  unzip -q "$TMP_ZIP" -d "$OUTPUT_DIR"
-  echo "$PINNED_TAG" > "$STAMP_FILE"
+  mv "$TMP_DIR/Pods" "$OUTPUT_DIR"
   echo "[LiteRT-LM] ✅ iOS framework installed in $OUTPUT_DIR"
 else
   echo "Error: Failed to download the LiteRT-LM iOS framework from ${RELEASE_URL}, or its SHA-256 isn't ${SHA256}"

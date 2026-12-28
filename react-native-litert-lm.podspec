@@ -27,8 +27,10 @@ Pod::Spec.new do |s|
   # tarball, and an npm install script is no place to fetch it: npm 12 and pnpm
   # run none that the app hasn't approved. The script does nothing while the
   # framework of the pinned engine is there, so it can run on every evaluation.
-  unless system('bash', File.join(__dir__, 'scripts/download-ios-frameworks.sh'))
-    raise 'could not download the LiteRT-LM iOS framework, for the reason printed above'
+  download_script = File.join(__dir__, 'scripts/download-ios-frameworks.sh')
+  unless system('bash', download_script)
+    # Expo doesn't show what the script printed
+    raise "could not download the LiteRT-LM iOS framework. To see why, run: bash '#{download_script}'"
   end
   s.vendored_frameworks = 'ios/Pods/CLiteRTLM.xcframework'
 
