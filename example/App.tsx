@@ -312,7 +312,7 @@ function Main() {
     <View style={[s.root, { paddingTop: insets.top }]}>
       <KeyboardAvoidingView
         style={{ flex: 1 }}
-        behavior={Platform.OS === "ios" ? "padding" : undefined}
+        behavior="padding"
       >
         {/* ── Header ───────────────────────────────────────────────────────── */}
         <View style={s.header}>
