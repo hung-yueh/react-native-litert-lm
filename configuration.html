@@ -80,7 +80,7 @@
           <td><code>backend</code></td>
           <td><code>Backend</code></td>
           <td>the bundle's preference</td>
-          <td>Primary compute backend for text generation. Omitted: the bundle's preferred backend that this device can run, else CPU — see <a href="#default-backend">Default backend</a>. Falls back to CPU automatically if the requested backend fails to start. Image and audio encoders follow the bundle (see <code>multimodal</code>).</td>
+          <td>Primary compute backend for text generation. Omitted: the bundle's preferred backend that this device can run, else CPU — see <a href="#default-backend">Default backend</a>. Falls back to CPU automatically if the requested backend fails to start. Image and audio encoders run on the CPU (see <code>multimodal</code>).</td>
         </tr>
         <tr>
           <td><code>maxContextTokens</code></td>
@@ -122,7 +122,7 @@
           <td><code>multimodal</code></td>
           <td><code>boolean</code></td>
           <td>from the bundle</td>
-          <td>Unset: every encoder the bundle has (image, audio) loads, on the backend the bundle declares. <code>false</code> keeps the engine text-only; <code>true</code> on a bundle without encoders loads text-only, with a warning. Only for a bundle whose metadata can't be read does the old file-name guess (&quot;3n&quot;/&quot;gemma3&quot;) apply — deprecated, and it warns once.</td>
+          <td>Unset: every encoder the bundle has (image, audio) loads, on the CPU unless the bundle names another backend this device has. <code>false</code> keeps the engine text-only; <code>true</code> on a bundle without encoders loads text-only, with a warning. Only for a bundle whose metadata can't be read does the old file-name guess (&quot;3n&quot;/&quot;gemma3&quot;) apply — deprecated, and it warns once.</td>
         </tr>
         <tr>
           <td><code>tools</code></td>
@@ -385,9 +385,10 @@
   </ul>
   <p>
     If the requested backend fails to start, the engine falls back to CPU.
-    The backend applies to text generation: image and audio encoders load
-    only if the bundle has them, on the backends it declares, and
-    <code>multimodal: false</code> keeps an engine text-only.
+    The backend applies to text generation. Image and audio encoders load
+    only if the bundle has them, and run on the CPU unless the bundle names
+    another backend this device has; <code>multimodal: false</code> keeps an
+    engine text-only.
   </p>
 
   <h3 id="default-backend">Default backend</h3>
