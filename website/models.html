@@ -138,8 +138,9 @@ export const EMBEDDING_GEMMA_2_740M =
   <div class="note">
     <span class="note-label">Verified for this release</span>
     <p>
-      Gemma 4 E2B, LFM2.5 and both EmbeddingGemma 2 models were verified end
-      to end on the iOS simulator and an Android emulator for this release.
+      Both EmbeddingGemma 2 models and Gemma 4 E2B (its file from before
+      December 14, 2026) were run end to end on the iOS simulator and an
+      Android emulator for this release.
       The embedding models are covered on
       <a href="embeddings.html#models">Embeddings</a>.
     </p>
@@ -147,10 +148,10 @@ export const EMBEDDING_GEMMA_2_740M =
   <div class="note">
     <span class="note-label">Storage</span>
     <p>
-      The first load also writes the engine's caches beside the model, which
-      can take almost as much space again (more than 1&nbsp;GB for Gemma 4
-      E2B). Check that the phone has room for both: the engine ends the app
-      when it can't write them. <code>deleteModel()</code> and
+      The first load also writes the engine's caches to the app's storage.
+      They can take almost as much space as the model (more than 1&nbsp;GB for
+      Gemma 4 E2B), so check that the phone has room for both: the engine ends
+      the app when it can't write them. <code>deleteModel()</code> and
       <code>ModelRegistry.deleteFile()</code> delete the caches with the model.
     </p>
   </div>

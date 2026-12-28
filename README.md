@@ -544,9 +544,9 @@ The exported constants are **public, no auth required**. Pass any of them to `us
 | `EMBEDDING_GEMMA_2_TEXT_270M` | EmbeddingGemma 2 — text embeddings | 165 MB | 2 GB+ |
 | `EMBEDDING_GEMMA_2_740M` | EmbeddingGemma 2 — text, image and audio embeddings | 485 MB | 3 GB+ |
 
-Gemma 4 E2B, LFM2.5 and both EmbeddingGemma 2 models were verified end to end on the iOS simulator and an Android emulator for this release. LFM2.5 is under the [LFM Open License](https://huggingface.co/LiquidAI/LFM2.5-1.2B-Instruct/blob/main/LICENSE), not Apache; check its commercial terms.
+Both EmbeddingGemma 2 models and Gemma 4 E2B (its file from before December 14, 2026) were run end to end on the iOS simulator and an Android emulator for this release. LFM2.5 is under the [LFM Open License](https://huggingface.co/LiquidAI/LFM2.5-1.2B-Instruct/blob/main/LICENSE), not Apache; check its commercial terms.
 
-The first load also writes the engine's caches beside the model, which can take almost as much space again (more than 1 GB for Gemma 4 E2B). Check that the phone has room for both: the engine ends the app when it can't write them. `deleteModel()` and `ModelRegistry.deleteFile()` delete the caches with the model.
+The first load also writes the engine's caches to the app's storage. They can take almost as much space as the model (more than 1 GB for Gemma 4 E2B), so check that the phone has room for both: the engine ends the app when it can't write them. `deleteModel()` and `ModelRegistry.deleteFile()` delete the caches with the model.
 
 > **`GEMMA_3N_E2B_IT_INT4` was removed in 0.9.0**, with the `GEMMA_3N_E2B` / `GEMMA_3N_E4B` identifiers. Use `GEMMA_4_E2B_IT`: it is smaller (2.48 GB) and adds audio, tool calling and thinking. A Gemma 3n file already on the device still loads: pass its path to `loadModel()`.
 
