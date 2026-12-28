@@ -91,7 +91,7 @@
     "react-native": "^0.88.0",
     "react-native-nitro-modules": "^0.37.1",
     "react-test-renderer": "^19.3.1",
-    "release-it": "^19.2.4",
+    "release-it": "^21.3.0",
     "ts-jest": "^29.4.10",
     "typescript": "^5.0.0",
     "typescript-eslint": "^8.64.0"
