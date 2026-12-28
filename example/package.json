@@ -12,14 +12,14 @@
     "web": "expo start --web"
   },
   "dependencies": {
-    "expo": "~58.0.14",
-    "expo-build-properties": "~58.0.11",
-    "expo-status-bar": "~58.0.3",
+    "expo": "~58.1.5",
+    "expo-build-properties": "~58.0.12",
+    "expo-status-bar": "~58.0.6",
     "react": "19.3.0",
-    "react-native": "0.88.0",
+    "react-native": "0.88.2",
     "react-native-litert-lm": "file:..",
     "react-native-nitro-modules": "^0.37.1",
-    "react-native-safe-area-context": "~5.10.1"
+    "react-native-safe-area-context": "~5.11.1"
   },
   "devDependencies": {
     "@types/react": "~19.3.0",
