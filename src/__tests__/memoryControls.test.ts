@@ -118,6 +118,20 @@ describe("the memory pre-flight, by what is free", () => {
     expect(mockLiteRTLM.loadModel).toHaveBeenCalledTimes(1);
   });
 
+  it.each(["unload", "close"] as const)("waits for an engine that %s() hasn't freed yet", async (how) => {
+    free = GIB;
+    // Native frees it once the message it is running has been cancelled
+    mockLiteRTLM.unload.mockImplementationOnce(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 5_000));
+      free = 2 * GIB;
+    });
+    void createLLM()[how]();
+    const next = createLLM().loadModel("/m.litertlm");
+    next.catch(() => {});
+    await jest.advanceTimersByTimeAsync(5_000);
+    await expect(next).resolves.toBeUndefined();
+  });
+
   it("gives up on it 2 s after the engine is free, however long unload() took", async () => {
     free = GIB;
     const llm = createLLM();

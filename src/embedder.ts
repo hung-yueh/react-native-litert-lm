@@ -82,9 +82,11 @@ export function createEmbedder(): EmbedderInstance {
   const native = NitroModules.createHybridObject<Embedder>("Embedder");
   let modelInfo: ModelInfo | null = null;
   // Moved by loadModel(), unload() and close(). The latest call wins: a load
-  // that finds this moved rejects, before the engine loads anything if it was
-  // still downloading or reading its bundle
+  // that finds this moved once it has downloaded and read its bundle rejects,
+  // before the engine loads anything
   let lifecycle = 0;
+  /** Moved as loadModel() replaces the engine, and by unload() and close() */
+  let engineEpoch = 0;
   let closed = false;
 
   return {
@@ -133,22 +135,20 @@ export function createEmbedder(): EmbedderInstance {
         }
       }
 
-      const assertLatest = () => {
-        if (lifecycle !== thisLoad) {
-          throw new LiteRTLMError(
-            "MODEL_NOT_LOADED",
-            `${modelPath} was not loaded: the embedder was ${closed ? "closed" : "unloaded or given another model"} meanwhile.`,
-          );
-        }
-      };
-      assertLatest();
+      const overtaken = () =>
+        new LiteRTLMError(
+          "MODEL_NOT_LOADED",
+          `${modelPath} was not loaded: the embedder was ${closed ? "closed" : "unloaded or given another model"} meanwhile.`,
+        );
+      if (lifecycle !== thisLoad) throw overtaken();
+      const thisEngine = ++engineEpoch;
       modelInfo = null; // native frees the loaded model first
       await typed("load", () => native.loadModel(modelPath, effective)).catch((e: LiteRTLMError) => {
         // As in createLLM(), isMemoryError() covers running out of memory in the engine too
         if (e.code !== "OUT_OF_MEMORY" || !estimate) throw e;
         throw new MemoryError(e.message, estimate, { code: e.code, nativeStatus: e.nativeStatus, cause: e.cause });
       });
-      assertLatest();
+      if (engineEpoch !== thisEngine) throw overtaken();
       modelInfo = info;
     },
 
@@ -169,12 +169,14 @@ export function createEmbedder(): EmbedderInstance {
 
     async unload() {
       lifecycle++;
+      engineEpoch++;
       modelInfo = null;
       await native.unload();
     },
 
     close() {
       lifecycle++;
+      engineEpoch++;
       closed = true;
       native.close();
       modelInfo = null;
