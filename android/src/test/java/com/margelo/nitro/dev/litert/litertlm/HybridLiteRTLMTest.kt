@@ -298,15 +298,45 @@ class HybridLiteRTLMTest {
         }
     }
 
-    @Test
-    fun testAMalformedSchemaIsAnInvalidInput() {
+    private fun sendWithSchema(schema: String): LiteRTLMNativeException {
         val options = ExecuteOptions(
-            responseSchema = "{not json", responseRegex = null, repetitionPenalty = null, presencePenalty = null,
+            responseSchema = schema, responseRegex = null, repetitionPenalty = null, presencePenalty = null,
             frequencyPenalty = null, penaltyWindowSize = null, noRepeatNgramSize = null, noRepeatNgramWindowSize = null,
             suppressTokens = null, maxOutputTokens = null, thinking = null, visualTokenBudget = null,
         )
         val promise = bridge.execute(arrayOf(MultimodalPartFactories.textPart("hi")), null, options).settled()
-        assertEquals("INVALID_ARGUMENT", (promise.error as LiteRTLMNativeException).status)
+        return promise.error as LiteRTLMNativeException
+    }
+
+    @Test
+    fun testAMalformedSchemaIsAnInvalidInput() {
+        assertEquals("INVALID_ARGUMENT", sendWithSchema("{not json").status)
+    }
+
+    @Test
+    fun testASchemaWithoutAModelReportsTheMissingModel() {
+        assertEquals("MODEL_NOT_LOADED", sendWithSchema("{}").code)
+    }
+
+    // ── A load that another call overtakes ──────────────────────────────────
+
+    /** Runs [overtake] while a load of a file waits to start, with a message sent behind it: the errors of both. */
+    private fun overtakenLoad(overtake: (model: java.io.File) -> Unit): List<String?> {
+        val model = java.io.File.createTempFile("model", ".litertlm")
+        val ticket = Teardowns.begin()
+        val load = bridge.loadModel(model.path, null)
+        val message = bridge.sendMessage("hi")
+        overtake(model)
+        Teardowns.end(ticket)
+        return listOf(load, message).map { (it.settled().error as? LiteRTLMNativeException)?.code }
+    }
+
+    @Test
+    fun testAnOvertakenLoadAndTheMessageBehindItReject() {
+        val expected = listOf("MODEL_NOT_LOADED", "INFERENCE_CANCELLED")
+        assertEquals("deleteModel()", expected, overtakenLoad { bridge.deleteModel(it.name) })
+        assertEquals("unload()", expected, overtakenLoad { bridge.unload() })
+        assertEquals("close()", expected, overtakenLoad { bridge.close() })
     }
 
     // ── Concurrency smoke: overlapping calls all settle ─────────────────────
@@ -321,7 +351,8 @@ class HybridLiteRTLMTest {
         }.apply { start() }
         repeat(20) {
             val error = bridge.sendMessageAsync("hi") { _, _ -> }.settled().error
-            assertTrue("got: $error", error?.message?.contains("MODEL_NOT_LOADED") == true)
+            // Cancelled, if an unload() came between sending it and its turn
+            assertTrue("got: $error", (error as LiteRTLMNativeException).code in listOf("MODEL_NOT_LOADED", "INFERENCE_CANCELLED"))
         }
         unloader.join()
     }

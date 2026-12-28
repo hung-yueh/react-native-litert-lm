@@ -423,13 +423,13 @@ class HybridLiteRTLM : HybridLiteRTLMSpec() {
     // ── Engine work, on [worker] ────────────────────────────────────────────
 
     /**
-     * The body of [loadModel]. A load that a later loadModel(), unload() or
-     * close() has overtaken puts no engine in service (the JS layer rejects it).
+     * The body of [loadModel]. A load that a later loadModel(), unload(),
+     * deleteModel() or close() has overtaken puts no engine in service, and rejects.
      */
     private fun load(modelPath: String, config: LLMConfig?, number: Int, teardownsBefore: Long) {
         if (isClosed) {
             throw LiteRTLMNativeException(
-                "load", "FAILED_PRECONDITION", null,
+                "load", "FAILED_PRECONDITION", "MODEL_NOT_LOADED",
                 "This LiteRTLM instance is closed; create a new one with createLLM().",
             )
         }
@@ -438,6 +438,10 @@ class HybridLiteRTLM : HybridLiteRTLMSpec() {
         // Another instance's engine may still be on its way out; don't hold both.
         Teardowns.await(teardownsBefore)
         this.config = config
+        fun overtaken() = LiteRTLMNativeException(
+            "load", "CANCELLED", "MODEL_NOT_LOADED",
+            "$modelPath was not loaded: the model was unloaded or replaced meanwhile.",
+        )
         // A missing file would otherwise burn through every engine
         // attempt below and surface as a generic creation failure.
         if (!File(modelPath).exists()) {
@@ -446,7 +450,7 @@ class HybridLiteRTLM : HybridLiteRTLMSpec() {
             )
         }
         try {
-            engine = createEngine(modelPath, config) { synchronized(state) { lifecycle != number } } ?: return
+            engine = createEngine(modelPath, config) { synchronized(state) { lifecycle != number } } ?: throw overtaken()
             replaceConversation()
             conversation!!.getOrThrow()
         } catch (e: Exception) {
@@ -457,7 +461,7 @@ class HybridLiteRTLM : HybridLiteRTLMSpec() {
         loadedModelSizeBytes = File(modelPath).length()
         synchronized(state) {
             // Overtaken while the engine was created: the call that did it frees the engine next.
-            if (lifecycle != number) return
+            if (lifecycle != number) throw overtaken()
             ready = true
             // A reset called during the load may bring a transcript; its size is unknown.
             if (history.isEmpty()) contextTokens = 0.0
@@ -469,6 +473,7 @@ class HybridLiteRTLM : HybridLiteRTLMSpec() {
      * conservative one on the CPU. Null once the load has been [overtaken].
      */
     private fun createEngine(modelPath: String, config: LLMConfig?, overtaken: () -> Boolean): Engine? {
+        if (overtaken()) return null // before the bundle is read
         val backend = config?.backend ?: Backend.CPU
         // Only a warning: the fallbacks below handle it.
         if (backend == Backend.GPU && !GpuProbe.openCLAvailable()) {
@@ -585,10 +590,14 @@ class HybridLiteRTLM : HybridLiteRTLMSpec() {
      * keeps a message's response format for every later message that has none
      * (as of 0.21); a clone goes on from the same state without it.
      */
-    private fun conversationFor(format: ResponseFormat?): Conversation {
-        val live = conversation ?: throw LiteRTLMNativeException(
-            "execute", "FAILED_PRECONDITION", "MODEL_NOT_LOADED", "No model loaded. Call loadModel() first.",
-        )
+    private fun conversationFor(format: ResponseFormat?, sentIn: Int): Conversation {
+        val live = conversation ?: run {
+            // Without a model because the load it was sent during was overtaken, say
+            synchronized(state) { requireCurrent(sentIn) }
+            throw LiteRTLMNativeException(
+                "execute", "FAILED_PRECONDITION", "MODEL_NOT_LOADED", "No model loaded. Call loadModel() first.",
+            )
+        }
         var current = live.getOrElse {
             throw LiteRTLMNativeException.from("load", "Failed to create the conversation", it)
         }
@@ -642,16 +651,18 @@ class HybridLiteRTLM : HybridLiteRTLMSpec() {
         try {
             val format = options?.toResponseFormat()
             requireValid(parts, format)
-            val conversation = conversationFor(format)
+            val conversation = conversationFor(format, sentIn)
             requireEncoders(parts)
             val input = inputOf(parts, tempFiles)
+            val listener = onToken?.let {
+                StreamingCallbackListener({ engineStats(conversation) }) { token -> it(token, false) }
+            }
             val startTime = System.nanoTime()
             val reply = try {
                 // The SDK's visual-token budget is process-wide: a message with
                 // images (or a budget) sends under the flag lock, so no other
                 // instance's budget applies to it.
                 val budget = options?.visualTokenBudget?.toInt()
-                val listener = onToken?.let { StreamingCallbackListener { token -> it(token, false) } }
                 val send = { send(conversation, input.message, options, format, sentIn, listener) }
                 val message = if (budget != null || parts.any { it.type == PartType.IMAGE }) {
                     EngineFlags.forSend(budget, send)
@@ -671,7 +682,7 @@ class HybridLiteRTLM : HybridLiteRTLMSpec() {
             val (text, calls) = splitToolCallMarkers(reply.text)
             val turn = Message(Role.MODEL, text, calls.takeIf { it.isNotEmpty() }?.toTypedArray(), null)
             val messageStats = generationStats(
-                engineStats(conversation), input.turns.joinToString(" ") { it.content }, reply.text, elapsedMs,
+                if (listener != null) listener.stats else engineStats(conversation), input.turns.joinToString(" ") { it.content }, reply.text, elapsedMs,
                 reply.firstTokenMs, refilled = reply.thought,
             )
             val tokens = tokenCount(conversation)
@@ -712,12 +723,7 @@ class HybridLiteRTLM : HybridLiteRTLMSpec() {
         val maxOutputTokens = options?.maxOutputTokens?.toInt()
         val thinking = options?.thinking?.toSdkThinkingConfig()
         synchronized(state) {
-            if (epoch != sentIn) {
-                throw LiteRTLMNativeException(
-                    "execute", "CANCELLED", "INFERENCE_CANCELLED",
-                    "The conversation was reset or the model unloaded before this message ran.",
-                )
-            }
+            requireCurrent(sentIn)
             generating = conversation
         }
         if (listener == null) {
@@ -744,9 +750,19 @@ class HybridLiteRTLM : HybridLiteRTLMSpec() {
         return null
     }
 
+    /** Refuses a message whose conversation has ended. Call with [state] held. */
+    private fun requireCurrent(sentIn: Int) {
+        if (epoch == sentIn) return
+        throw LiteRTLMNativeException(
+            "execute", "CANCELLED", "INFERENCE_CANCELLED",
+            "The conversation was reset or the model unloaded before this message ran.",
+        )
+    }
+
     /** Refuses parts and options that can't make a message, before anything runs. */
     private fun requireValid(parts: List<InputPart>, format: ResponseFormat?) {
-        if (format != null && config?.enableStructuredOutput != true) {
+        // Without a model, that is what to report
+        if (format != null && conversation != null && config?.enableStructuredOutput != true) {
             throw LiteRTLMNativeException(
                 "execute", "FAILED_PRECONDITION", "INVALID_CONFIG",
                 "responseSchema/responseRegex require enableStructuredOutput: true in the loadModel() config.",
@@ -829,6 +845,7 @@ class HybridLiteRTLM : HybridLiteRTLMSpec() {
 
     /**
      * The engine's numbers for the message that just finished in [conversation].
+     * A streamed message reads them as it ends, on the engine's thread.
      * Null without LLMConfig.exactStats (an engine not in benchmark mode throws instead of
      * answering) or if the engine can't say: the message's stats are then estimated.
      */

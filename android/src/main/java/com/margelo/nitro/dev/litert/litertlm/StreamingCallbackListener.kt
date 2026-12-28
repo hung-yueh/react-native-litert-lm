@@ -1,5 +1,6 @@
 package com.margelo.nitro.dev.litert.litertlm
 
+import com.google.ai.edge.litertlm.BenchmarkInfo
 import com.google.ai.edge.litertlm.Content
 import com.google.ai.edge.litertlm.MessageCallback
 import java.util.concurrent.CountDownLatch
@@ -43,15 +44,24 @@ internal class Reply(
  * Passes a streamed reply to [onToken] as it comes, and holds it for [await].
  *
  * The engine calls this on its own threads, at times with one of its locks
- * held, so nothing here may take a lock or call the engine.
+ * held, so nothing here may take a lock or call the engine. [readStats] may
+ * read its benchmark info, which takes no lock. It runs when the stream ends:
+ * the engine starts to take a reply in again without its thought right after.
  */
-internal class StreamingCallbackListener(private val onToken: (String) -> Unit) : MessageCallback {
+internal class StreamingCallbackListener(
+    private val readStats: () -> BenchmarkInfo? = { null },
+    private val onToken: (String) -> Unit,
+) : MessageCallback {
     private val startTime = System.nanoTime()
     private val ended = CountDownLatch(1)
     private val text = StringBuilder()
     private var thought = false
     private var firstTokenMs = 0.0
     private var failure: Throwable? = null
+
+    /** What [readStats] gave, once [await] has returned. */
+    var stats: BenchmarkInfo? = null
+        private set
 
     override fun onMessage(message: LiteRTMessage) {
         val piece = Reply.of(message)
@@ -65,7 +75,10 @@ internal class StreamingCallbackListener(private val onToken: (String) -> Unit) 
         onToken(piece.text)
     }
 
-    override fun onDone() = ended.countDown()
+    override fun onDone() {
+        stats = readStats()
+        ended.countDown()
+    }
 
     override fun onError(throwable: Throwable) {
         failure = throwable

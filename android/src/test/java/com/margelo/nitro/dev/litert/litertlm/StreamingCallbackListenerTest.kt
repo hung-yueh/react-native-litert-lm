@@ -43,6 +43,17 @@ class StreamingCallbackListenerTest {
     }
 
     @Test
+    fun theEnginesNumbersAreReadAsTheStreamEnds() {
+        var last = engine
+        val listener = StreamingCallbackListener({ last }) {}
+        listener.onMessage(LiteRTMessage.model("It is 4."))
+        listener.onDone()
+        last = engine.copy(lastPrefillTokenCount = 9) // the engine takes the reply in again
+        listener.await()
+        assertEquals(20, listener.stats?.lastPrefillTokenCount)
+    }
+
+    @Test
     fun aToolCallArrivesInItsMarkers() {
         listener.onMessage(
             LiteRTMessage.model(Contents.of(emptyList()), listOf(ToolCall("get_time", mapOf("city" to "Oslo")))),
