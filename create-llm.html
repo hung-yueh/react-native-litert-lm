@@ -158,8 +158,8 @@ llm.unload(); // free the engine; llm stays reusable</code></pre>
   <h3 id="getmodelinfo">getModelInfo</h3>
   <div class="sig">getModelInfo: () =&gt; ModelInfo | null</div>
   <p>
-    What the loaded bundle declares about itself — type, modalities, context
-    limit, backends, sampler defaults, thinking and tool support — read during
+    What the loaded bundle declares about itself — type, modalities, default
+    context, backends, sampler defaults, thinking and tool support — read during
     <code>loadModel()</code>. Returns <code>null</code> before a load, or when
     the bundle's metadata could not be read. The fields are documented under
     <a href="models.html#modelinfo">ModelInfo</a>; <code>useModel()</code>
@@ -199,11 +199,9 @@ info?.llm?.supportsFunctionCalling;</code></pre>
   <p>
     Execute inference receiving typed streaming events
     (<code>token</code> / <code>toolCall</code> / <code>thinking</code>)
-    instead of a raw token stream. Completed tool calls arrive as
-    <code>toolCall</code> events on both platforms;
-    <code>streamToolCalls: true</code> in the load config additionally streams
-    tool-call and reasoning tokens as they are generated —
-    <span class="pill ios">iOS</span> only. Full coverage in
+    instead of a raw token stream. On both platforms, reasoning streams while
+    it is generated and a tool call arrives once it is complete. Full
+    coverage in
     <a href="inference.html#executewithevents">Inference &amp; streaming</a>.
   </p>
 
@@ -263,7 +261,7 @@ info?.llm?.supportsFunctionCalling;</code></pre>
           <td>Get the current conversation history as structured turns — tool calls and tool results included (see <a href="inference.html#gethistory">getHistory()</a>).</td>
         </tr>
         <tr>
-          <td><code>resetConversation(historyJson?: string, systemPrompt?: string, speculativeDecoding?: boolean): void</code></td>
+          <td><code>resetConversation(historyJson?: string, systemPrompt?: string, speculativeDecoding?: boolean, speculativeDecodingMode?: SpeculativeDecodingMode): void</code></td>
           <td>Clear the context and start fresh — see <a href="#resetconversation">resetConversation</a> below.</td>
         </tr>
         <tr>
@@ -276,7 +274,7 @@ info?.llm?.supportsFunctionCalling;</code></pre>
         </tr>
         <tr>
           <td><code>countTokens(text: string): number</code></td>
-          <td>Count tokens in a text string. Returns -1 if unavailable.</td>
+          <td>Count tokens in a text string. iOS only: always -1 on Android, and on iOS until a model is loaded.</td>
         </tr>
         <tr>
           <td><code>getMemoryUsage(): MemoryUsage</code></td>
@@ -319,16 +317,18 @@ info?.llm?.supportsFunctionCalling;</code></pre>
   historyJson?: string,
   systemPrompt?: string,
   speculativeDecoding?: boolean,
+  speculativeDecodingMode?: SpeculativeDecodingMode,
 ): void</div>
   <p>
     Clear the conversation context and start fresh — the native primitive
-    behind <code>createConversation()</code>'s switching. All three arguments
+    behind <code>createConversation()</code>'s switching. All four arguments
     are optional:
   </p>
   <ul>
     <li><code>historyJson</code> seeds the new conversation with a prior transcript: the JSON of the <code>Message[]</code> that <code>getHistory()</code> returns. Tool exchanges replay as the model's tool calls and <code>'tool'</code> results, and the engine re-prefills the transcript on the next message.</li>
     <li><code>systemPrompt</code> overrides the session-level system prompt for the new conversation; unset keeps the session default.</li>
     <li><code>speculativeDecoding</code> turns speculative decoding on or off for the new conversation; unset follows the session default. <code>true</code> loads the bundle's drafter on first use if the engine started without it.</li>
+    <li><code>speculativeDecodingMode</code> sets the new conversation's mode (<code>'off'</code>, <code>'on'</code> or <code>'adaptive'</code>) and overrides <code>speculativeDecoding</code>.</li>
   </ul>
   <div class="code">
     <div class="code-head"><span>typescript</span></div>
@@ -439,7 +439,7 @@ const plain = llm.createConversation({ speculativeDecoding: false });</code></pr
 
   <h3 id="conversation-behavior">Behavior</h3>
   <ul>
-    <li>One engine holds <strong>one native context at a time</strong>. Switching between conversations replays the target's transcript into a fresh context via <code>resetConversation</code>.</li>
+    <li>The library keeps <strong>one native conversation at a time</strong>. Switching between conversations replays the target's transcript into a fresh context via <code>resetConversation</code>.</li>
     <li>The replay means a <strong>re-prefill cost on the next message</strong> — expect seconds of extra latency on long transcripts.</li>
     <li>Multimodal turns replay as text placeholders (<code>[Image]</code>, <code>[Audio]</code>); images and audio are not re-encoded on switch.</li>
     <li><strong>Tool exchanges replay too</strong> — the model's tool calls and the <code>'tool'</code> results — so a restored conversation still knows what the tools returned. See <a href="inference.html#tool-calling">Tool calling</a>.</li>

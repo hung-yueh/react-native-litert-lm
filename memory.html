@@ -380,7 +380,7 @@ function evaluateBudget(
     <table>
       <thead><tr><th>Field</th><th>Type</th><th>Meaning</th></tr></thead>
       <tbody>
-        <tr><td><code>nativeHeapBytes</code></td><td><code>number</code></td><td>Native heap allocated bytes (<code>Debug.getNativeHeapAllocatedSize</code> on Android, <code>malloc_size</code> on iOS).</td></tr>
+        <tr><td><code>nativeHeapBytes</code></td><td><code>number</code></td><td>Native heap allocated bytes on Android (<code>Debug.getNativeHeapAllocatedSize</code>); on iOS, the same value as <code>residentBytes</code>.</td></tr>
         <tr><td><code>residentBytes</code></td><td><code>number</code></td><td>Total process resident set size (RSS) in bytes.</td></tr>
         <tr><td><code>availableMemoryBytes</code></td><td><code>number</code></td><td>Available system memory in bytes.</td></tr>
         <tr><td><code>isLowMemory</code></td><td><code>boolean</code></td><td>Whether the system considers memory low.</td></tr>
@@ -400,18 +400,22 @@ clearMemoryWarningCallback(): void</div>
     on iOS. <code>MemoryWarningLevel</code> has two values:
     <code>'moderate'</code> (the system is under pressure; consider freeing
     caches) and <code>'critical'</code> (the app is close to being killed;
-    free memory now). Only one callback is active at a time — registering a
-    new one replaces the previous.
+    free memory now). Android 14–17 never reports <code>'critical'</code>:
+    there, use a <a href="#budgets">budget</a> or check
+    <code>getMemoryUsage().isLowMemory</code> yourself. Only one callback is
+    active at a time — registering a new one replaces the previous.
   </p>
   <p>
-    On Android the library also releases the engine itself in a genuine
-    memory emergency (<code>TRIM_MEMORY_RUNNING_CRITICAL</code> while
+    On Android 13 and older the library also releases the engine itself in a
+    genuine memory emergency (<code>TRIM_MEMORY_RUNNING_CRITICAL</code> while
     foregrounded, or <code>TRIM_MEMORY_COMPLETE</code> when the cached app is
     next in line to be killed). The warning callback fires with
     <code>'critical'</code> and the instance stays reusable — recover with
-    <code>loadModel()</code>. Ordinary lifecycle events such as locking the
-    screen or pressing home (<code>TRIM_MEMORY_UI_HIDDEN</code>) never
-    release the engine.
+    <code>loadModel()</code>. Android 14–17 doesn't send apps these signals;
+    from API 38, <code>TRIM_MEMORY_RUNNING_CRITICAL</code> is back and means
+    that the app has reached its own memory limit. Ordinary lifecycle events
+    such as locking the screen or pressing home
+    (<code>TRIM_MEMORY_UI_HIDDEN</code>) never release the engine.
   </p>
   <div class="code">
     <div class="code-head"><span>typescript</span></div>
@@ -469,7 +473,7 @@ clearMemoryWarningCallback(): void</div>
       <thead><tr><th>Field</th><th>Type</th><th>Meaning</th></tr></thead>
       <tbody>
         <tr><td><code>timestamp</code></td><td><code>number</code></td><td>Unix timestamp in milliseconds.</td></tr>
-        <tr><td><code>nativeHeapBytes</code></td><td><code>number</code></td><td>Native heap allocated bytes (<code>Debug.getNativeHeapAllocatedSize</code> on Android, <code>task_info</code> on iOS).</td></tr>
+        <tr><td><code>nativeHeapBytes</code></td><td><code>number</code></td><td>Native heap allocated bytes on Android (<code>Debug.getNativeHeapAllocatedSize</code>); on iOS, the same value as <code>residentBytes</code>.</td></tr>
         <tr><td><code>residentBytes</code></td><td><code>number</code></td><td>Process resident set size (RSS) in bytes.</td></tr>
         <tr><td><code>availableMemoryBytes</code></td><td><code>number</code></td><td>Available system memory in bytes.</td></tr>
       </tbody>
@@ -548,7 +552,8 @@ llm.close();   // done for good; the instance is no longer usable</code></pre>
 
   <h2 id="errors">Errors</h2>
   <p>
-    Every failure is a <code>LiteRTLMError</code> with a stable
+    A failed load, download, message or embedding is a
+    <code>LiteRTLMError</code> with a stable
     <code>code</code>, so you branch on codes rather than parse messages.
     Failures from native code also carry the engine's status as
     <a href="#native-status"><code>nativeStatus</code></a>.

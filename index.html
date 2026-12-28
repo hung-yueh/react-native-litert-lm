@@ -27,7 +27,7 @@
 <!-- ── Hero ─────────────────────────────────────────────────────────────── -->
 <section class="hero">
   <div>
-    <p class="eyebrow">React Native · LiteRT-LM 0.15 · Nitro Modules</p>
+    <p class="eyebrow">React Native · LiteRT-LM · Nitro Modules</p>
     <h1>The model ships<br /><span class="em">with the app.</span></h1>
     <p class="sub">
       <code>react-native-litert-lm</code> runs Gemma&nbsp;4 and other
@@ -71,7 +71,7 @@
       <text x="34" y="52" font-family="IBM Plex Mono, monospace" font-size="11" letter-spacing="2" fill="#55555e">LITERT·LM</text>
       <text x="486" y="52" text-anchor="end" font-family="IBM Plex Mono, monospace" font-size="10" letter-spacing="1.5" fill="#55555e">0 BYTES OFF-DEVICE</text>
       <circle cx="40" cy="414" r="4" fill="none" stroke="#55555e" stroke-width="1.5" />
-      <text x="486" y="418" text-anchor="end" font-family="IBM Plex Mono, monospace" font-size="10" letter-spacing="1.5" fill="#55555e">ARM64 · 128K CTX</text>
+      <text x="486" y="418" text-anchor="end" font-family="IBM Plex Mono, monospace" font-size="10" letter-spacing="1.5" fill="#55555e">ARM64 · 32K CTX</text>
 
       <!-- JS block -->
       <rect x="44" y="68" width="432" height="52" rx="6" fill="#0c0c0e" stroke="#2c2c31" />
@@ -89,7 +89,7 @@
 
       <!-- engine block -->
       <rect x="44" y="244" width="432" height="102" rx="6" fill="#0c0c0e" stroke="#2c2c31" />
-      <text x="60" y="270" font-family="IBM Plex Mono, monospace" font-size="12" letter-spacing="1.5" fill="#f2f1ed">LITERT-LM ENGINE 0.15</text>
+      <text x="60" y="270" font-family="IBM Plex Mono, monospace" font-size="12" letter-spacing="1.5" fill="#f2f1ed">LITERT-LM ENGINE</text>
       <rect x="60" y="284" width="128" height="44" rx="4" fill="#111114" stroke="#2c2c31" />
       <text x="124" y="310" text-anchor="middle" font-family="IBM Plex Mono, monospace" font-size="10" letter-spacing="1.5" fill="#8b8b94">KV CACHE</text>
       <rect x="200" y="284" width="128" height="44" rx="4" fill="#111114" stroke="#2c2c31" />
@@ -137,7 +137,7 @@
       <div class="feat">
         <span class="feat-pin">PIN 01 · MEMORY</span>
         <h3>Pre-flight memory checks</h3>
-        <p><code>loadModel()</code> estimates weights, KV cache, and overhead against real OS headroom — and refuses loads that would get the app killed, before a byte downloads.</p>
+        <p><code>loadModel()</code> estimates weights, KV cache, and overhead against real OS headroom — and refuses loads that would get the app killed, before any weights load.</p>
       </div>
       <div class="feat">
         <span class="feat-pin">PIN 02 · STREAMING</span>
@@ -146,13 +146,13 @@
       </div>
       <div class="feat">
         <span class="feat-pin">PIN 03 · MULTIMODAL</span>
-        <h3>Zero-copy image &amp; audio</h3>
-        <p>Pass images and WAV audio as native-owned <code>ArrayBuffer</code>s over Nitro JSI. No base64, no bridge serialization, no copies.</p>
+        <h3>Binary image &amp; audio</h3>
+        <p>Pass images and WAV audio as native-owned <code>ArrayBuffer</code>s over Nitro JSI. No base64 and no bridge serialization; the library stages the bytes in a temp file for the engine.</p>
       </div>
       <div class="feat">
         <span class="feat-pin">PIN 04 · DECODING</span>
         <h3>Structured output</h3>
-        <p>Constrain any response to a JSON Schema or regex with LLGuidance-backed constrained decoding. The output is guaranteed to parse.</p>
+        <p>Constrain any response to a JSON Schema or regex with LLGuidance-backed constrained decoding. The output parses unless <code>maxOutputTokens</code> cuts it off.</p>
       </div>
       <div class="feat">
         <span class="feat-pin">PIN 05 · CONTEXT</span>
@@ -211,7 +211,7 @@
           <tr><td>Structured extraction — receipts, forms, classification into your schema</td><td>Output that fits your schema</td><td><code>responseSchema</code> / <code>responseRegex</code> constrained decoding, both platforms</td></tr>
           <tr><td>Voice memos and photos as input</td><td>No base64 on the way in</td><td><code>ArrayBuffer</code> image / audio parts</td></tr>
           <tr><td>Agentic apps with tool calls and visible reasoning</td><td>Typed events, not regex over text</td><td><code>token</code> / <code>toolCall</code> / <code>thinking</code> events; <code>toolResultPart()</code> to answer calls</td></tr>
-          <tr><td>Long-document summarization, up to 128K context</td><td>Knowing when the context will overflow</td><td><code>getMemoryForecast()</code>, <code>getContextTokenCount()</code></td></tr>
+          <tr><td>Long-document summarization, up to 32K context</td><td>Knowing when the context will overflow</td><td><code>getMemoryForecast()</code>, <code>getContextTokenCount()</code></td></tr>
           <tr><td>Assistant plus background summarizer in one app</td><td>Two conversations, one engine</td><td><code>createConversation()</code> — one reply at a time, no second 4 GB load</td></tr>
           <tr><td>Semantic search / RAG over app content</td><td>Embeddings without a server</td><td><code>createEmbedder()</code> with EmbeddingGemma 2</td></tr>
           <tr><td>Battery-sensitive workloads on NPU-equipped devices</td><td>Throughput per watt</td><td><code>backend: 'npu'</code> on Android, with CPU fallback</td></tr>
@@ -235,7 +235,7 @@
           <tr><td>Structured output</td><td>JSON Schema / regex, both platforms</td><td>—</td><td>GBNF / JSON Schema grammars</td></tr>
           <tr><td>Multiple chats, one loaded model</td><td>Yes (switched by transcript replay)</td><td>—</td><td>Manual session save / load</td></tr>
           <tr><td>JS thread during generation</td><td>Never waits on the engine; close and reset cancel a running reply</td><td>Native modules</td><td>Native modules</td></tr>
-          <tr><td>Minimum platform</td><td>Nitro Modules 0.37 · iOS 15.1 · Android API 26</td><td>RN 0.81 / Expo 54 (New Architecture) · iOS 17 · Android 13</td><td>Varies with build</td></tr>
+          <tr><td>Minimum platform</td><td>RN 0.81 · Nitro Modules 0.37 · iOS 15.1 · Android API 26</td><td>RN 0.81 / Expo 54 (New Architecture) · iOS 17 · Android 13</td><td>Varies with build</td></tr>
         </tbody>
       </table>
     </div>
@@ -287,7 +287,7 @@ function Chat() {
     return &lt;Text&gt;{error ?? `Loading… ${Math.round(downloadProgress * 100)}%`}&lt;/Text&gt;;
 
   const ask = async () =&gt;
-    console.log(await model.execute([{ type: "text", text: "Hello!" }]));
+    console.log(await model?.execute([{ type: "text", text: "Hello!" }]));
 
   return &lt;Button title="Generate" onPress={ask} /&gt;;
 }</code></pre>

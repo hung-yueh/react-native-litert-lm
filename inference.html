@@ -155,9 +155,10 @@ const reply = await llm.execute(
   </div>
   <p>
     Buffers are staged to temp files for the engine's file-based API and
-    cleaned up after inference. A picture over 1024px is scaled down, and one in
-    a format only the phone reads (HEIC, WebP) is converted to JPEG, on both
-    platforms.
+    cleaned up after inference. For a file already on the device, such as the
+    <code>file://</code> URI an image picker returns, pass <code>path</code>
+    instead. A picture over 1024px is scaled down, and one in a format only the
+    phone reads (HEIC, WebP) is converted to JPEG, on both platforms.
   </p>
   <p>
     The engine ignores transparency, so dark ink on a transparent background
@@ -177,7 +178,7 @@ const reply = await llm.execute(
   <p>Send an image as a zero-copy <code>ArrayBuffer</code> alongside text:</p>
   <div class="code">
     <div class="code-head"><span>typescript</span></div>
-    <pre><code>const buf = await (await fetch(Image.resolveAssetSource(require("./photo.jpg")).uri)).arrayBuffer();
+    <pre><code>const buf = await (await fetch("https://example.com/photo.jpg")).arrayBuffer();
 
 const reply = await llm.execute([
   { type: "image", imageBuffer: buf },
@@ -213,29 +214,27 @@ export interface StreamEvent {
 export type StreamEventCallback = (event: StreamEvent) =&gt; void;</div>
   <div class="code">
     <div class="code-head"><span>typescript</span></div>
-    <pre><code>await llm.loadModel(modelUrl, { tools }); // + streamToolCalls: true for token-level streaming on iOS
+    <pre><code>import { parseToolCalls } from "react-native-litert-lm";
 
-await llm.executeWithEvents([{ type: "text", text: "Weather in Tokyo?" }], (event) =&gt; {
+await llm.loadModel(modelUrl, { tools });
+
+const reply = await llm.executeWithEvents([{ type: "text", text: "Weather in Tokyo?" }], (event) =&gt; {
   switch (event.type) {
     case "token":    ui.appendText(event.text); break;
-    case "toolCall": toolBuffer += event.text; break;
     case "thinking": ui.showReasoning(event.text); break;
   }
-  if (event.done) runTool(JSON.parse(toolBuffer));
-});</code></pre>
+});
+for (const call of parseToolCalls(reply)) runTool(call); // { name, arguments }</code></pre>
   </div>
   <div class="note">
     <span class="note-label">Note</span>
     <p>
-      Completed tool calls surface as <code>toolCall</code> events on both
-      platforms. Setting <code>streamToolCalls: true</code> in the load config
-      additionally streams tool-call and reasoning tokens as they are generated
-      — <span class="pill ios">iOS</span> only; on
-      <span class="pill android">Android</span> a tool call surfaces once it is
-      complete. The final event of every stream is
-      <code>{ type: "token", text: "", done: true }</code>. To read whole
-      calls with parsed arguments and answer them, see
-      <a href="#tool-calling">Tool calling</a>.
+      On both platforms, reasoning streams as <code>thinking</code> events
+      while it is generated, and a tool call surfaces as a
+      <code>toolCall</code> event once it is complete. The final event of
+      every stream, with or without a tool call, is
+      <code>{ type: "token", text: "", done: true }</code>. To answer the
+      calls, see <a href="#tool-calling">Tool calling</a>.
     </p>
   </div>
 
@@ -354,15 +353,20 @@ interface ToolCallRequest {
 
   <h2 id="thinking">Thinking</h2>
   <p>
-    Gemma 4 models (LiteRT-LM 0.15+) can reason before answering. Set a session
-    default via <code>LLMConfig.thinking</code>, and override per message via
-    <code>ExecuteOptions.thinking</code>. Reasoning content arrives as
-    <code>thinking</code> events from <code>executeWithEvents()</code>.
+    Gemma 4 models (LiteRT-LM 0.15+) can reason before answering, and do so
+    only when you ask. Set a session default via
+    <code>LLMConfig.thinking</code>, and override per message via
+    <code>ExecuteOptions.thinking</code>. Reasoning counts toward
+    <code>maxOutputTokens</code>, so keep <code>tokenBudget</code> well below
+    it, or the reply can end before the answer starts. Reasoning content
+    arrives as <code>thinking</code> events from
+    <code>executeWithEvents()</code>.
   </p>
   <div class="sig">export interface ThinkingOptions {
   /**
-   * Whether thinking/reasoning generation is enabled.
-   * @default true (engine default)
+   * Whether thinking/reasoning generation is enabled. With `thinking` unset,
+   * the bundle's chat template decides (Gemma 4: off).
+   * @default true, once `thinking` is set
    */
   enabled?: boolean;
 
@@ -390,8 +394,8 @@ await llm.execute(parts, onToken, {
     Constrain a response to a JSON Schema or a regular expression (constrained
     decoding via LLGuidance, LiteRT-LM 0.15+). Set
     <code>enableStructuredOutput: true</code> at load time, then pass
-    <code>responseSchema</code> or <code>responseRegex</code> per message. When
-    a schema is used, the engine guarantees the output parses against it.
+    <code>responseSchema</code> or <code>responseRegex</code> per message. The
+    output fits it unless <code>maxOutputTokens</code> cuts it off.
   </p>
   <div class="code">
     <div class="code-head"><span>typescript</span></div>
@@ -412,7 +416,7 @@ const json = await llm.execute(
     }),
   },
 );
-const person = JSON.parse(json); // guaranteed to parse
+const person = JSON.parse(json); // parses unless maxOutputTokens cut it off
 
 // Or a regex constraint:
 await llm.execute([{ type: 'text', text: 'Pick a priority.' }], undefined, {
@@ -437,7 +441,7 @@ await llm.execute([{ type: 'text', text: 'Pick a priority.' }], undefined, {
   <div class="code">
     <div class="code-head"><span>typescript</span></div>
     <pre><code>await llm.execute(parts, onToken, {
-  maxOutputTokens: 256,            // per-message output cap
+  maxOutputTokens: 1024,           // per-message output cap, reasoning included
   thinking: { enabled: true, tokenBudget: 512 }, // reasoning budget (Gemma 4)
   repetitionPenalty: 1.2,          // ≥ 1.0, HuggingFace-style multiplicative
   presencePenalty: 0.5,            // OpenAI-style subtractive
@@ -457,7 +461,7 @@ await llm.execute([{ type: 'text', text: 'Pick a priority.' }], undefined, {
         <tr><td><code>noRepeatNgramSize</code></td><td>—</td><td>Ban exact n-gram repeats of this size during generation (<code>0</code> disables).</td></tr>
         <tr><td><code>noRepeatNgramWindowSize</code></td><td><code>0</code></td><td>Window of recent tokens checked for repeating n-grams. <code>0</code> = entire generation history.</td></tr>
         <tr><td><code>suppressTokens</code></td><td>—</td><td>Token IDs that must never be generated — logits forced to -inf. Both platforms: Android since LiteRT-LM 0.17.0, which fixed the JNI binding that aborted the process (<a href="https://github.com/google-ai-edge/LiteRT-LM/issues/3229">upstream issue #3229</a>).</td></tr>
-        <tr><td><code>maxOutputTokens</code></td><td>—</td><td>Cap output tokens for this message only, overriding the session-level <code>maxOutputTokens</code>. Both platforms (LiteRT-LM 0.15+).</td></tr>
+        <tr><td><code>maxOutputTokens</code></td><td>—</td><td>Cap output tokens, reasoning included, for this message only, overriding the session-level <code>maxOutputTokens</code>. Both platforms (LiteRT-LM 0.15+).</td></tr>
         <tr><td><code>visualTokenBudget</code></td><td>—</td><td>Visual token budget for images in this message (Gemma 4: 70, 140, 280, 560 or 1120), up to <code>LLMConfig.maxVisionTokensPerImage</code>. Lower values reduce memory and time spent encoding images. Both platforms; on Android the SDK's budget is process-wide, so messages that set it run one at a time.</td></tr>
       </tbody>
     </table>
@@ -623,7 +627,7 @@ export function createStreamEventParser(
 
   <h3 id="counttokens">countTokens()</h3>
   <div class="sig">countTokens(text: string): number</div>
-  <p>Count tokens in a text string. Returns <code>-1</code> if unavailable.</p>
+  <p>Count tokens in a text string. <span class="pill ios">iOS</span> only: always <code>-1</code> on <span class="pill android">Android</span>, and on iOS until a model is loaded.</p>
 
   <h3 id="getcontexttokencount">getContextTokenCount()</h3>
   <div class="sig">getContextTokenCount(): number</div>
@@ -680,7 +684,7 @@ export interface ToolCall {
 }</div>
 
   <h3 id="resetconversation">resetConversation()</h3>
-  <div class="sig">resetConversation(historyJson?: string, systemPrompt?: string, speculativeDecoding?: boolean): void</div>
+  <div class="sig">resetConversation(historyJson?: string, systemPrompt?: string, speculativeDecoding?: boolean, speculativeDecodingMode?: SpeculativeDecodingMode): void</div>
   <p>
     Clear the conversation context and start fresh. Optionally seed the fresh
     context from a prior transcript — the JSON of the <code>Message[]</code>
