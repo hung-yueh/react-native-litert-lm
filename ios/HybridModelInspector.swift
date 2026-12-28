@@ -95,7 +95,6 @@ enum ModelBundle {
         _ what: String, _ initial: T, _ call: (UnsafeMutablePointer<T>) -> LiteRtLmStatusCode
     ) throws -> T? {
         var value = initial
-        LiteRTLMNativeError.clearEngineError()
         let status = withUnsafeMutablePointer(to: &value) { call($0) }
         if status == kLiteRtLmStatusNotFound { return nil }
         guard status == kLiteRtLmStatusOk else {

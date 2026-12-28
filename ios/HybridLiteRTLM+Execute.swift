@@ -11,22 +11,25 @@ import UIKit
 import NitroModules
 import CLiteRTLM
 
+/// A `MultimodalPart` with its bytes copied: a JS buffer is ours only during the call.
+struct InputPart {
+    let type: PartType
+    let text: String?
+    let path: String?
+    /// The media's bytes, for a part without a path.
+    let data: Data?
+    let name: String?
+    let responseJson: String?
 
-
-// MARK: - Preprocessed parts for thread-safety
-
-struct PreprocessedPart {
-    enum Kind {
-        case text(String)
-        case imagePath(String)
-        case imageData(Data)
-        case audioPath(String)
-        case audioData(Data)
-        /// A tool's result: its name and the result as JSON.
-        case toolResult(name: String, json: String)
+    init(_ part: MultimodalPart) {
+        type = part.type
+        text = part.text
+        path = part.path
+        let buffer = part.type == .image ? part.imageBuffer : part.type == .audio ? part.audioBuffer : nil
+        data = part.path == nil ? buffer?.toData(copyIfNeeded: true) : nil
+        name = part.name
+        responseJson = part.responseJson
     }
-    let kind: Kind
-    let label: String
 }
 
 // MARK: - Images
@@ -75,252 +78,197 @@ extension HybridLiteRTLM {
         onToken: ((_ token: String, _ done: Bool) -> Void)?,
         options: ExecuteOptions?
     ) throws -> Promise<String> {
-        let promise = Promise<String>()
-        // The conversation this message belongs to (see Snapshot.epoch).
+        let input = parts.map(InputPart.init)
+        // The conversation this message belongs to
         let epoch = withSnapshot { $0.epoch }
-
-        // Structured output needs the constraint provider, which is initialized
-        // at conversation creation — fail fast with an actionable error.
-        if (options?.responseSchema != nil || options?.responseRegex != nil) && !enableStructuredOutput {
-            promise.reject(withError: LiteRTLMNativeError(
-                .execute, status: "FAILED_PRECONDITION", code: "INVALID_CONFIG",
-                "responseSchema/responseRegex require enableStructuredOutput: true in the loadModel() config."))
-            return promise
-        }
-
-        // Preprocess all JSI-bound data on the caller thread synchronously
-        var preprocessed: [PreprocessedPart] = []
-        func refuseEmpty(_ label: String) -> Promise<String> {
-            promise.reject(withError: LiteRTLMNativeError(
-                .execute, status: "INVALID_ARGUMENT", code: "INVALID_INPUT", "\(label) part needs a path or a buffer"))
-            return promise
-        }
-        for part in parts {
-            switch part.type {
-            case .text:
-                let txt = part.text ?? ""
-                preprocessed.append(PreprocessedPart(kind: .text(txt), label: txt))
-            case .image:
-                if let path = part.path {
-                    preprocessed.append(PreprocessedPart(kind: .imagePath(path), label: "[Image]"))
-                } else if let buf = part.imageBuffer {
-                    let data = buf.toData(copyIfNeeded: true)
-                    preprocessed.append(PreprocessedPart(kind: .imageData(data), label: "[Image]"))
-                } else {
-                    return refuseEmpty("Image")
-                }
-            case .audio:
-                if let path = part.path {
-                    preprocessed.append(PreprocessedPart(kind: .audioPath(path), label: "[Audio]"))
-                } else if let buf = part.audioBuffer {
-                    let data = buf.toData(copyIfNeeded: true)
-                    preprocessed.append(PreprocessedPart(kind: .audioData(data), label: "[Audio]"))
-                } else {
-                    return refuseEmpty("Audio")
-                }
-            case .toolresult:
-                preprocessed.append(PreprocessedPart(
-                    kind: .toolResult(name: part.name ?? "", json: part.responseJson ?? "null"), label: ""))
-            }
-        }
-
-        // A tool-result message is a 'tool' turn: results only, each naming its tool.
-        let toolResults: [(name: String, json: String)] = preprocessed.compactMap {
-            if case .toolResult(let name, let json) = $0.kind { return (name, json) }
-            return nil
-        }
-        if !toolResults.isEmpty {
-            if toolResults.count != preprocessed.count {
-                promise.reject(withError: LiteRTLMNativeError(
-                    .execute, status: "INVALID_ARGUMENT", code: "INVALID_INPUT",
-                    "A message of tool results takes only toolResult parts; send any text in the next message."))
-                return promise
-            }
-            if toolResults.contains(where: { $0.name.isEmpty }) {
-                promise.reject(withError: LiteRTLMNativeError(
-                    .execute, status: "INVALID_ARGUMENT", code: "INVALID_INPUT",
-                    "A toolResult part needs the name of the tool it answers."))
-                return promise
-            }
-        }
-
-        let userLabel = preprocessed.map { $0.label }.joined(separator: " ").trimmingCharacters(in: .whitespaces)
-        // What this message adds to getHistory(): one user turn, or one tool turn per result.
-        let inputTurns: [Message] = toolResults.isEmpty
-            ? [Message(role: .user, content: userLabel, toolCalls: nil, toolName: nil)]
-            : toolResults.map { Message(role: .tool, content: $0.json, toolCalls: nil, toolName: $0.name) }
-
-        queue.async {
-            // Reset, closed or reloaded since this call: the message belonged
-            // to a conversation that no longer exists.
-            guard self.withSnapshot({ $0.epoch }) == epoch else {
-                promise.reject(withError: LiteRTLMNativeError(
-                    .execute, status: "CANCELLED", code: "INFERENCE_CANCELLED",
-                    "The conversation was reset or the model unloaded before this message ran."))
-                return
-            }
-
-            // Validate and materialize media inputs first so callers get a
-            // specific file-not-found error even when no model is loaded.
-            let payload: (json: String, tempFiles: [String])
-            do { payload = try self.buildExecutePayload(preprocessed) }
-            catch { promise.reject(withError: error); return }
-
-            let msgJson = payload.json
-            let tempFiles = payload.tempFiles
-            let cleanup = { tempFiles.forEach { try? FileManager.default.removeItem(atPath: $0) } }
-
-            guard let conversation = self.conversation else {
-                cleanup()
-                // A failed resetConversation() leaves no conversation; say why.
-                promise.reject(withError: self.conversationFailure ?? LiteRTLMNativeError(
-                    .execute, status: "FAILED_PRECONDITION", code: "MODEL_NOT_LOADED",
-                    "No model loaded. Call loadModel() first."))
-                return
-            }
-
-            if let missing = self.missingEncoder(for: preprocessed) {
-                cleanup()
-                promise.reject(withError: LiteRTLMNativeError(
-                    .execute, status: "FAILED_PRECONDITION", code: "UNSUPPORTED",
-                    "This model was loaded without its \(missing) encoder. Pass multimodal: true to " +
-                    "loadModel() (inspectModel() shows whether the bundle has one)."))
-                return
-            }
-
-            // exactStats: this message's numbers are the engine's first turns
-            // added after this point, so a stream still generating ends first.
-            if self.exactStats {
-                self.awaitStreams()
-                // A reset or close during the wait cancelled this conversation.
-                guard self.withSnapshot({ $0.epoch }) == epoch else {
-                    cleanup()
-                    promise.reject(withError: LiteRTLMNativeError(
-                        .execute, status: "CANCELLED", code: "INFERENCE_CANCELLED",
-                        "The conversation was reset or the model unloaded before this message ran."))
-                    return
-                }
-            }
-
-            if let onToken = onToken {
-                self.runExecuteStreaming(
-                    conversation: conversation,
-                    msgJson: msgJson,
-                    inputTurns: inputTurns,
-                    epoch: epoch,
-                    onToken: onToken,
-                    promise: promise,
-                    cleanup: cleanup,
-                    options: options
-                )
-            } else {
-                self.runExecuteBlocking(
-                    conversation: conversation,
-                    msgJson: msgJson,
-                    inputTurns: inputTurns,
-                    epoch: epoch,
-                    promise: promise,
-                    cleanup: cleanup,
-                    options: options
-                )
-            }
-        }
-
-        return promise
-    }
-
-    // MARK: - Payload / media
-
-    /// The encoder a media part needs that the live engine lacks, if any.
-    private func missingEncoder(for parts: [PreprocessedPart]) -> String? {
-        for part in parts {
-            switch part.kind {
-            case .imagePath, .imageData: if !hasVisionEncoder { return "vision" }
-            case .audioPath, .audioData: if !hasAudioEncoder { return "audio" }
-            case .text, .toolResult: continue
-            }
-        }
-        return nil
-    }
-
-    private func validateMediaPath(_ path: String, label: String) throws {
-        if !FileManager.default.fileExists(atPath: path) {
-            throw LiteRTLMNativeError(.execute, status: "NOT_FOUND", code: "INVALID_INPUT",
-                                      "\(label) file not found: \(path)")
+        return Promise.parallel(queue) {
+            try self.generate(input, onToken: onToken, options: options, epoch: epoch)
         }
     }
 
-    private func buildExecutePayload(_ preprocessed: [PreprocessedPart]) throws -> (json: String, tempFiles: [String]) {
-        // execute() admits tool results only as a message of their own.
-        let toolResults: [(name: String, json: String)] = preprocessed.compactMap {
-            if case .toolResult(let name, let json) = $0.kind { return (name, json) }
-            return nil
-        }
-        if !toolResults.isEmpty {
-            return (try Self.toolMessageJson(toolResults), [])
-        }
+    /// One message, from its parts to its turn in the transcript. On `queue`.
+    private func generate(
+        _ parts: [InputPart],
+        onToken: ((_ token: String, _ done: Bool) -> Void)?,
+        options: ExecuteOptions?,
+        epoch: Int
+    ) throws -> String {
+        try requireValid(parts, options)
+        var tempFiles: [String] = []
+        defer { tempFiles.forEach { try? FileManager.default.removeItem(atPath: $0) } }
+        // Media first, so a missing file is named even when no model is loaded.
+        let input = try inputOf(parts, &tempFiles)
+        let conversation = try self.conversation(for: options)
+        try requireEncoders(parts)
+        let args = try makeOptionalArgs(options)
+        defer { if let args = args { litert_lm_conversation_optional_args_delete(args) } }
+        // exactStats: the engine's turns so far; this message's are the next ones.
+        let mark = config?.exactStats == true ? Self.engineTurnMark(conversation) : nil
 
-        struct Desc { let kind: String; let text: String?; let file: String? }
-        var descs: [Desc] = []
-        var temps: [String] = []
-
+        let startTime = Date()
+        defer { withSnapshot { $0.generating = nil } }
+        let reply: String, endTime: Date, firstTokenTime: Date?
         do {
-            for part in preprocessed {
-                switch part.kind {
-                case .toolResult:
-                    continue
-                case .text(let text):
-                    descs.append(Desc(kind: "text", text: text, file: nil))
-                case .imagePath(let path):
-                    try validateMediaPath(path, label: "Image")
-                    let scaled = scaleImageIfNeeded(path)
-                    if scaled != path { temps.append(scaled) }
-                    descs.append(Desc(kind: "image", text: nil, file: scaled))
-                case .imageData(let data):
-                    let raw = try saveDataToTempFile(data, ext: "jpg")
-                    temps.append(raw)
-                    let scaled = scaleImageIfNeeded(raw)
-                    if scaled != raw { temps.append(scaled) }
-                    descs.append(Desc(kind: "image", text: nil, file: scaled))
-                case .audioPath(let path):
-                    try validateMediaPath(path, label: "Audio")
-                    descs.append(Desc(kind: "audio", text: nil, file: path))
-                case .audioData(let data):
-                    let raw = try saveDataToTempFile(data, ext: "wav")
-                    temps.append(raw)
-                    descs.append(Desc(kind: "audio", text: nil, file: raw))
+            try startGenerating(in: conversation, epoch: epoch)
+            if let onToken = onToken {
+                let stream = ReplyStream(onToken: onToken)
+                try LiteRTLMNativeError.check(.execute, "Failed to start streaming") {
+                    litert_lm_conversation_send_message_stream(
+                        conversation, input.message, nil, args,
+                        ReplyStream.callback, Unmanaged.passUnretained(stream).toOpaque())
                 }
+                // Also waits until the engine has taken a reply in again without
+                // its thought. With singleThreadedExecution, this runs the stream.
+                litert_lm_conversation_wait_until_done(conversation)
+                try stream.wait()
+                reply = stream.text
+                endTime = stream.endTime
+                // All of the budget went to thinking, say: no first token, so 0, as on Android.
+                firstTokenTime = stream.firstTokenTime ?? startTime
+            } else {
+                let response = try LiteRTLMNativeError.created(.execute, "Inference failed") {
+                    litert_lm_conversation_send_message(conversation, input.message, nil, args, $0)
+                }
+                defer { litert_lm_json_response_delete(response) }
+                let json = try LiteRTLMNativeError.read(.execute, "Failed to read the reply", nil) {
+                    litert_lm_json_response_get_string(response, $0)
+                }
+                reply = EngineMessage(json: json.map { String(cString: $0) } ?? "").text
+                endTime = Date()
+                firstTokenTime = nil
             }
-        } catch {
-            temps.forEach { try? FileManager.default.removeItem(atPath: $0) }
+        } catch let error as LiteRTLMNativeError {
+            // A cancel is a deliberate stop, not a failure to show in the text.
+            onToken?(error.status == "CANCELLED" ? "" : "Error: \(error.message)", true)
             throw error
         }
 
-        if descs.count == 1 && descs[0].kind == "text" {
-            let payload: [String: Any] = ["role": "user", "content": descs[0].text ?? ""]
-            let data = try JSONSerialization.data(withJSONObject: payload, options: [])
-            if let jsonString = String(data: data, encoding: .utf8) {
-                return (jsonString, temps)
-            }
+        let response = reply.trimmingCharacters(in: .whitespacesAndNewlines)
+        let stats = Self.generationStats(
+            engine: mark.flatMap { Self.engineTurn(conversation, since: $0) },
+            prompt: input.turns.map(\.content).joined(),
+            response: response,
+            totalTime: endTime.timeIntervalSince(startTime),
+            streamedFirstToken: firstTokenTime?.timeIntervalSince(startTime)
+        )
+        // Tool calls move out of the text into structured toolCalls.
+        let (text, calls) = Self.splitToolCalls(response)
+        let turn = Message(role: .model, content: text, toolCalls: calls.isEmpty ? nil : calls, toolName: nil)
+        let tokens = Self.tokenCount(conversation)
+        withSnapshot { s in
+            // Not once a reset, load, unload() or close() has ended the conversation.
+            guard s.epoch == epoch else { return }
+            s.history += input.turns + [turn]
+            s.stats = stats
+            s.contextTokens = tokens
+        }
+        onToken?("", true)
+        return response
+    }
+
+    /// From here on `cancelGeneration()` reaches the message.
+    private func startGenerating(in conversation: OpaquePointer, epoch: Int) throws {
+        let isCurrent: Bool = withSnapshot { s in
+            guard s.epoch == epoch else { return false }
+            s.generating = (conversation, epoch)
+            return true
+        }
+        guard isCurrent else {
+            throw LiteRTLMNativeError(
+                .execute, status: "CANCELLED", code: "INFERENCE_CANCELLED",
+                "The conversation was reset or the model unloaded before this message ran.")
+        }
+    }
+
+    // MARK: - Input
+
+    /// Refuses parts and options that can't make a message, before anything runs.
+    private func requireValid(_ parts: [InputPart], _ options: ExecuteOptions?) throws {
+        if options?.responseSchema != nil || options?.responseRegex != nil, config?.enableStructuredOutput != true {
+            throw LiteRTLMNativeError(
+                .execute, status: "FAILED_PRECONDITION", code: "INVALID_CONFIG",
+                "responseSchema/responseRegex require enableStructuredOutput: true in the loadModel() config.")
+        }
+        func invalid(_ detail: String) -> LiteRTLMNativeError {
+            LiteRTLMNativeError(.execute, status: "INVALID_ARGUMENT", code: "INVALID_INPUT", detail)
+        }
+        // A tool-result message is a 'tool' turn: results only, each naming its tool.
+        let results = parts.filter { $0.type == .toolresult }
+        if !results.isEmpty && results.count != parts.count {
+            throw invalid("A message of tool results takes only toolResult parts; send any text in the next message.")
+        }
+        if results.contains(where: { ($0.name ?? "").isEmpty }) {
+            throw invalid("A toolResult part needs the name of the tool it answers.")
+        }
+        if let part = parts.first(where: { [.image, .audio].contains($0.type) && $0.path == nil && $0.data == nil }) {
+            throw invalid("\(part.type == .image ? "Image" : "Audio") part needs a path or a buffer")
+        }
+    }
+
+    private func requireEncoders(_ parts: [InputPart]) throws {
+        let missing: String
+        if !hasVisionEncoder && parts.contains(where: { $0.type == .image }) {
+            missing = "vision"
+        } else if !hasAudioEncoder && parts.contains(where: { $0.type == .audio }) {
+            missing = "audio"
+        } else {
+            return
+        }
+        throw LiteRTLMNativeError(
+            .execute, status: "FAILED_PRECONDITION", code: "UNSUPPORTED",
+            "This model was loaded without its \(missing) encoder. Pass multimodal: true to " +
+            "loadModel() (inspectModel() shows whether the bundle has one).")
+    }
+
+    /// The engine's message JSON, and the turns the message adds to
+    /// getHistory(). Files made for the engine to read are added to
+    /// `tempFiles`, for the caller to delete.
+    private func inputOf(_ parts: [InputPart], _ tempFiles: inout [String]) throws -> (message: String, turns: [Message]) {
+        // One tool turn per result
+        let results = parts.filter { $0.type == .toolresult }.map { (name: $0.name ?? "", json: $0.responseJson ?? "null") }
+        if !results.isEmpty {
+            return (try Self.toolMessageJson(results),
+                    results.map { Message(role: .tool, content: $0.json, toolCalls: nil, toolName: $0.name) })
         }
 
-        var contents: [[String: String]] = []
-        for d in descs {
-            if d.kind == "text" {
-                contents.append(["type": "text", "text": d.text ?? ""])
-            } else if d.kind == "image" {
-                contents.append(["type": "image", "path": d.file ?? ""])
-            } else {
-                contents.append(["type": "audio", "path": d.file ?? ""])
+        func mediaFile(_ part: InputPart, _ label: String, _ ext: String) throws -> String {
+            if let path = part.path {
+                guard FileManager.default.fileExists(atPath: path) else {
+                    throw LiteRTLMNativeError(.execute, status: "NOT_FOUND", code: "INVALID_INPUT",
+                                              "\(label) file not found: \(path)")
+                }
+                return path
             }
+            let file = try saveDataToTempFile(part.data!, ext: ext)
+            tempFiles.append(file)
+            return file
         }
 
-        let payload: [String: Any] = ["role": "user", "content": contents]
-        let data = try JSONSerialization.data(withJSONObject: payload, options: [])
-        guard let jsonString = String(data: data, encoding: .utf8) else {
-            throw LiteRTLMNativeError(.execute, status: "INTERNAL", "Failed to encode the message payload")
+        var content: [[String: String]] = []
+        var labels: [String] = []
+        for part in parts {
+            switch part.type {
+            case .text:
+                content.append(["type": "text", "text": part.text ?? ""])
+                labels.append(part.text ?? "")
+            case .image:
+                let path = try mediaFile(part, "Image", "jpg")
+                let enginePath = scaleImageIfNeeded(path)
+                if enginePath != path { tempFiles.append(enginePath) }
+                content.append(["type": "image", "path": enginePath])
+                labels.append("[Image]")
+            case .audio:
+                content.append(["type": "audio", "path": try mediaFile(part, "Audio", "wav")])
+                labels.append("[Audio]")
+            case .toolresult:
+                break // a message of its own, above
+            }
         }
-        return (jsonString, temps)
+        let onlyText = content.count == 1 ? content[0]["text"] : nil
+        let message: [String: Any] = ["role": "user", "content": onlyText ?? content]
+        let json = String(decoding: try JSONSerialization.data(withJSONObject: message), as: UTF8.self)
+        let turn = labels.joined(separator: " ").trimmingCharacters(in: .whitespaces)
+        return (json, [Message(role: .user, content: turn, toolCalls: nil, toolName: nil)])
     }
 
     /// The picture at `imagePath` as the engine can take it: that file when the
@@ -346,7 +294,7 @@ extension HybridLiteRTLM {
         return tmp
     }
 
-    // MARK: - Streaming / blocking runners
+    // MARK: - Message options
 
     /// Build per-message optional args from ExecuteOptions; nil when there
     /// are none. Throws the engine's reason when it rejects one. The caller
@@ -472,105 +420,7 @@ extension HybridLiteRTLM {
         return args
     }
 
-    private func runExecuteBlocking(
-        conversation: OpaquePointer,
-        msgJson: String,
-        inputTurns: [Message],
-        epoch: Int,
-        promise: Promise<String>,
-        cleanup: @escaping () -> Void,
-        options: ExecuteOptions?
-    ) {
-        let optionalArgs: OpaquePointer?
-        do { optionalArgs = try makeOptionalArgs(options) } catch {
-            cleanup()
-            promise.reject(withError: error)
-            return
-        }
-        defer { if let optionalArgs = optionalArgs { litert_lm_conversation_optional_args_delete(optionalArgs) } }
-        // exactStats: the engine's turns so far; this message's are the next ones.
-        if exactStats { awaitEngineRefill(conversation) }
-        let mark = exactStats ? Self.engineTurnMark(conversation) : nil
-        let startTime = Date()
-        let result: String
-        do {
-            let response = try LiteRTLMNativeError.created(.execute, "Inference failed") {
-                litert_lm_conversation_send_message(conversation, msgJson, nil, optionalArgs, $0)
-            }
-            defer { litert_lm_json_response_delete(response) }
-            let json = try LiteRTLMNativeError.read(.execute, "Failed to read the reply", nil) {
-                litert_lm_json_response_get_string(response, $0)
-            }
-            result = json.map {
-                extractTextFromResponse(String(cString: $0)).trimmingCharacters(in: .whitespacesAndNewlines)
-            } ?? ""
-        } catch {
-            cleanup()
-            promise.reject(withError: error)
-            return
-        }
-        let endTime = Date()
-
-        // litert_lm_conversation_send_message returns after the engine's refill.
-        commitExecuteTurn(
-            epoch: epoch,
-            inputTurns: inputTurns,
-            modelResponse: result,
-            startTime: startTime,
-            endTime: endTime,
-            firstTokenTime: nil,
-            engineMark: mark,
-            conversation: conversation
-        )
-        cleanup()
-        promise.resolve(withResult: result)
-    }
-
-    /// Record a finished turn in the transcript and stats. Runs on `queue`.
-    /// `endTime` is when the turn finished; `firstTokenTime` is when a streamed
-    /// turn's first token reached the callback, nil for a blocking turn.
-    /// `engineMark` (with `exactStats`) is the engine's turn count from before
-    /// the message was sent; its numbers are read here, on `queue`, never in a
-    /// stream callback (the engine forbids it, c/engine.h "Threading model").
-    /// `conversation` is the one the turn ran in; alive while the epoch holds.
-    func commitExecuteTurn(
-        epoch: Int,
-        inputTurns: [Message],
-        modelResponse: String,
-        startTime: Date,
-        endTime: Date,
-        firstTokenTime: Date?,
-        engineMark: EngineTurnMark?,
-        conversation: OpaquePointer?
-    ) {
-        // The conversation was reset or closed while this turn ran: it
-        // belongs to neither the new transcript nor the new stats. (A reset
-        // moves the epoch before it queues the deletion behind this block,
-        // so with the epoch unchanged the conversation is still alive.)
-        guard withSnapshot({ $0.epoch }) == epoch else { return }
-        var engine: EngineTurn?
-        if let mark = engineMark, let conversation = conversation {
-            engine = Self.engineTurn(conversation, since: mark)
-        }
-        let stats = Self.generationStats(
-            engine: engine,
-            prompt: inputTurns.map(\.content).joined(),
-            response: modelResponse,
-            totalTime: endTime.timeIntervalSince(startTime),
-            streamedFirstToken: firstTokenTime?.timeIntervalSince(startTime)
-        )
-        // Tool calls move out of the text into structured toolCalls.
-        let (text, calls) = Self.splitToolCalls(modelResponse)
-        let reply = Message(role: .model, content: text, toolCalls: calls.isEmpty ? nil : calls, toolName: nil)
-        let contextTokens = conversation.map(Self.tokenCount) ?? -1
-        withSnapshot { s in
-            guard s.epoch == epoch else { return }
-            s.stats = stats
-            s.history.append(contentsOf: inputTurns)
-            s.history.append(reply)
-            s.contextTokens = contextTokens
-        }
-    }
+    // MARK: - Stats
 
     /// The engine's numbers for one message (`LLMConfig.exactStats`).
     struct EngineTurn {
@@ -586,9 +436,7 @@ extension HybridLiteRTLM {
         let decodeTurns: Int
     }
 
-    /// Read `conversation`'s benchmark info (benchmark mode only). On `queue`:
-    /// through 0.19.1 GetBenchmarkInfo takes the session's lock, so a stream
-    /// callback must never call it during a decode.
+    /// Read `conversation`'s benchmark info (benchmark mode only).
     private static func withBenchmarkInfo<T>(_ conversation: OpaquePointer, _ body: (OpaquePointer) throws -> T?) -> T? {
         guard let info = try? LiteRTLMNativeError.created(.execute, "Failed to read the benchmark info", {
             litert_lm_conversation_get_benchmark_info(conversation, $0)
@@ -614,10 +462,8 @@ extension HybridLiteRTLM {
 
     /// One message's numbers: the first prefill and decode turns added since
     /// `mark`, or nil if the engine can't say (the stats are then estimated).
-    /// The first prefill is the prompt. LiteRT-LM 0.20 prefills the reply
-    /// again without its thought after the message completes. A blocking
-    /// message returns after that second prefill; after a stream,
-    /// `awaitEngineRefill` waits for it.
+    /// The first prefill is the prompt; a reply with a thought adds a second,
+    /// of the reply without it.
     static func engineTurn(_ conversation: OpaquePointer, since mark: EngineTurnMark) -> EngineTurn? {
         withBenchmarkInfo(conversation) { info in
             let now = try turnCounts(info)

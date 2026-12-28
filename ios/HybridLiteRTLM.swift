@@ -11,59 +11,66 @@ import NitroModules
 import CLiteRTLM
 import os
 
+/// Everything that uses the engine runs on `queue`, in call order. A call that
+/// ends a conversation (a reset, a load, unload(), close()) switches what JS
+/// sees at once, cancels a message still generating and queues the rest, so no
+/// call waits for the engine. The Android class works the same way.
 public class HybridLiteRTLM: HybridLiteRTLMSpec_base, HybridLiteRTLMSpec_protocol {
-    
-    // MARK: - Internal (for extension files)
-    
-    /// Serial queue for all engine work: load, conversation changes, and
-    /// non-streaming generation, which can hold it for seconds. Nothing the
-    /// JS thread calls waits on it — see `Snapshot`.
-    let queue = DispatchQueue(label: "dev.litert.engine", qos: .userInteractive)
-
-    /// Opaque pointer to the active conversation state. Used on `queue`, and
-    /// written there under `conversationLock` so cancelGeneration() can reach
-    /// it from any thread.
-    private(set) var conversation: OpaquePointer?
-    private let conversationLock = NSLock()
-
-    /// Why the last conversation change failed, reported by the next execute()
-    /// (resetConversation() returns before the engine does the work). `queue` only.
-    var conversationFailure: LiteRTLMNativeError?
-
-    var loadedModelPath: String?
-    let modelStore = HybridModelStore()
 
     // MARK: - State the JS thread reads
 
-    /// What the JS thread sees. Reading it never waits for engine work on
-    /// `queue`; work on `queue` keeps it current, and close(), unload(),
-    /// loadModel() and resetConversation() update it the moment they're called.
+    /// What the JS thread sees. Reading it never waits for engine work.
     struct Snapshot {
+        /// A model is loaded and nothing has been called since that ends it.
         var isLoaded = false
+        /// The completed turns.
         var history: [Message] = []
+        /// The last completed message's, zeros without one.
         var stats = GenerationStats.zero
-        /// Tokens in the context after the last completed turn; -1 when unknown.
+        /// Tokens in the conversation as of its last completed message, -1 when unknown.
         var contextTokens: Double = -1
+        /// The model of the latest loadModel().
+        var modelPath: String?
         var modelSizeBytes = 0
-        /// Moves whenever the conversation is replaced (reset, close, unload,
-        /// load). A turn that started under an older epoch keeps its result
-        /// out of the transcript, and one that hadn't started yet is cancelled.
+        /// The loaded engine may only be used on `queue` (LLMConfig.singleThreadedExecution).
+        var singleThreaded = false
+        /// Moves whenever the conversation ends; a message sent before that
+        /// doesn't run, or is cancelled.
         var epoch = 0
-        /// Moves on load, close and unload only, so a load finishing after a
-        /// close() doesn't report itself ready.
+        /// Moves whenever the model ends; a load that another call has
+        /// overtaken isn't put in service.
         var lifecycle = 0
         /// Set by close(): the instance loads nothing after it.
         var closed = false
-        /// Streams generating on the engine's own thread.
-        var streamsInFlight = 0
+        /// The conversation a message is running in, and that message's epoch:
+        /// from just before it is sent until it has returned.
+        var generating: (conversation: OpaquePointer, epoch: Int)?
         var memoryWarningCallback: ((MemoryWarningLevel, MemoryUsage) -> Void)?
         var memoryPressureSource: DispatchSourceMemoryPressure?
+
+        /// A conversation of `transcript`. The engine's follows on `queue`.
+        mutating func startConversation(_ transcript: [Message], tokens: Double) {
+            epoch += 1
+            history = transcript
+            stats = .zero
+            contextTokens = tokens
+        }
+
+        /// No model. `queue` replaces or frees the engine.
+        mutating func endModel() {
+            lifecycle += 1
+            isLoaded = false
+            modelPath = nil
+            modelSizeBytes = 0
+            startConversation([], tokens: -1)
+        }
     }
     private let snapshotLock = NSLock()
     private var snapshot = Snapshot()
 
     /// Read or update the snapshot. Keep the body short: it runs under a lock
-    /// the JS thread takes.
+    /// the JS thread takes. litert_lm_conversation_cancel_process(), which
+    /// doesn't wait, is the only engine call made in one.
     @discardableResult
     func withSnapshot<T>(_ body: (inout Snapshot) -> T) -> T {
         snapshotLock.lock()
@@ -71,11 +78,20 @@ public class HybridLiteRTLM: HybridLiteRTLMSpec_base, HybridLiteRTLMSpec_protoco
         return body(&snapshot)
     }
 
-    /// Streams in flight, so work on `queue` can wait for them to end before
-    /// it deletes their conversation.
-    let streams = DispatchGroup()
+    // MARK: - The engine, used on `queue`
 
-    // MARK: - Private state
+    /// Serial queue for all engine work. A message holds it until its reply is
+    /// complete, so nothing the JS thread calls may wait on it.
+    let queue = DispatchQueue(label: "dev.litert.engine", qos: .userInteractive)
+
+    /// The live conversation, or why the last reset couldn't create one, which
+    /// the next message reports. Nil without a model.
+    private(set) var conversation: Result<OpaquePointer, Error>?
+
+    /// A message with a constraint has run in `conversation`; see `conversation(for:)`.
+    private var constrained = false
+
+    let modelStore = HybridModelStore()
 
     /// Opaque pointer to the LiteRT LM C Engine. Written on `queue` under
     /// `engineLock`, which countTokens() holds while it uses the engine.
@@ -88,17 +104,12 @@ public class HybridLiteRTLM: HybridLiteRTLMSpec_base, HybridLiteRTLMSpec_protoco
 
     /// The latest load's config. A setting it leaves out takes its default where
     /// it is used, so no load inherits one from the load before it.
-    private var config: LLMConfig?
+    private(set) var config: LLMConfig?
     /// What the latest load asked for; CPU once a failed GPU/NPU init fell back to it. Readable by tests.
     private(set) var backend: Backend = .cpu
     /// Whether the loaded bundle ships a drafter (e.g. Gemma 4's MTP). Without
     /// one, a request to speculate is skipped.
     private var bundleHasDrafter = false
-    /// LLMConfig.exactStats: the live engine is in benchmark mode, so getStats() can read its numbers.
-    private(set) var exactStats = false
-    private(set) var singleThreadedExecution = false
-    private(set) var enableStructuredOutput = false
-
     /// Encoders the live engine was created with; execute() rejects media
     /// parts for a missing one with a typed error instead of an engine failure.
     private(set) var hasVisionEncoder = false
@@ -111,7 +122,7 @@ public class HybridLiteRTLM: HybridLiteRTLMSpec_base, HybridLiteRTLMSpec_protoco
 
     deinit {
         stopMemoryPressureMonitoring()
-        closeInternal()
+        freeEngine()
     }
 
     // MARK: - Core Hybrid Object API
@@ -136,35 +147,18 @@ public class HybridLiteRTLM: HybridLiteRTLMSpec_base, HybridLiteRTLMSpec_protoco
     ) throws {
         // The mode wins over the boolean; unset inherits the engine's.
         let speculative = SpeculativeDecodingMode.resolve(speculativeDecodingMode, legacy: speculativeDecoding)
-        // Mirror the replayed transcript into the wrapper's own history so
-        // getHistory() stays truthful for the restored conversation.
         let transcript = Self.parseTranscript(historyJson)
         let epoch: Int = withSnapshot { s in
-            s.epoch += 1
-            s.history = transcript
-            s.stats = .zero
-            s.contextTokens = -1
+            // The engine takes a transcript in with the next message; what it
+            // holds is unknown until then.
+            s.startConversation(transcript, tokens: s.isLoaded && transcript.isEmpty ? 0 : -1)
             return s.epoch
         }
         cancelGeneration()
         queue.async {
             // Skip it if a newer reset, close or load has superseded it.
-            guard self.engine != nil, self.withSnapshot({ $0.epoch }) == epoch else { return }
-            // Replay in the engine's own message format, tool exchanges included.
-            let messagesJson = Self.engineMessagesJson(transcript)
-            self.conversationFailure = self.createNewConversation(
-                initialMessagesJson: messagesJson,
-                systemPromptOverride: systemPrompt,
-                speculativeDecoding: speculative
-            )
-            // The engine prefills a replayed transcript with the next message,
-            // so until that one completes the count stays -1, as on Android:
-            // the 0 it reads now would understate what the message builds on.
-            guard messagesJson == nil else { return }
-            let tokens = self.conversation.map(Self.tokenCount) ?? -1
-            self.withSnapshot { s in
-                if s.epoch == epoch { s.contextTokens = tokens }
-            }
+            guard self.withSnapshot({ $0.epoch }) == epoch else { return }
+            self.replaceConversation(transcript, systemPrompt: systemPrompt, speculativeDecoding: speculative)
         }
     }
 
@@ -178,14 +172,12 @@ public class HybridLiteRTLM: HybridLiteRTLMSpec_base, HybridLiteRTLMSpec_protoco
     ///
     /// With `singleThreadedExecution` the engine must only be called from
     /// one thread at a time (c/engine.h "Threading model"), so it tokenizes
-    /// on `queue` instead. The JS thread never waits there for long: while
-    /// a message is generating, `queue` runs its stream, so this gives up
-    /// after a moment and returns -1.
+    /// on `queue` instead. The JS thread never waits there for long: while a
+    /// message is generating, this gives up after a moment and returns -1.
     public func countTokens(text: String) throws -> Double {
-        if singleThreadedExecution {
-            return countTokensOnQueue(text, wait: .milliseconds(50))
-        }
-        return tokenize(text)
+        let (isLoaded, singleThreaded) = withSnapshot { ($0.isLoaded, $0.singleThreaded) }
+        guard isLoaded else { return -1.0 }
+        return singleThreaded ? countTokensOnQueue(text, wait: .milliseconds(50)) : tokenize(text)
     }
 
     private func tokenize(_ text: String) -> Double {
@@ -294,16 +286,8 @@ public class HybridLiteRTLM: HybridLiteRTLMSpec_base, HybridLiteRTLMSpec_protoco
     /// Reports not-ready at once and cancels a message still generating; the
     /// promise resolves once `queue` has freed the engine.
     public func unload() throws -> Promise<Void> {
-        markUnloaded()
-        cancelGeneration()
-        let promise = Promise<Void>()
-        let teardown = Teardowns.begin()
-        queue.async {
-            self.closeInternal()
-            Teardowns.end(teardown)
-            promise.resolve()
-        }
-        return promise
+        endModel()
+        return teardown()
     }
 
     public func setMemoryWarningCallback(
@@ -344,232 +328,202 @@ public class HybridLiteRTLM: HybridLiteRTLMSpec_base, HybridLiteRTLMSpec_protoco
         source?.cancel()
     }
 
-    /// Returns at once: the instance reports not-ready and stops memory
-    /// warnings immediately, a message still generating is cancelled, and
-    /// `queue` frees the engine once that message has stopped.
+    /// Like `unload()`, for good.
     public func close() throws {
-        withSnapshot { s in
-            s.memoryWarningCallback = nil
-            s.closed = true
-        }
-        stopMemoryPressureMonitoring()
-        markUnloaded()
+        try clearMemoryWarningCallback()
+        withSnapshot { $0.closed = true }
+        endModel()
+        teardown()
+    }
+
+    /// No model, as JS sees it, and no message of its conversation runs on.
+    /// Queue what replaces or frees the engine.
+    private func endModel() {
+        withSnapshot { $0.endModel() }
         cancelGeneration()
-        let teardown = Teardowns.begin()
-        queue.async {
-            self.closeInternal()
-            Teardowns.end(teardown)
+    }
+
+    /// Frees the engine once the work queued before this is done, then runs
+    /// `after`. A load called from now on, on any instance, waits for the
+    /// engine to be gone.
+    @discardableResult
+    private func teardown(then after: @escaping () throws -> Void = {}) -> Promise<Void> {
+        let ticket = Teardowns.begin()
+        return Promise.parallel(queue) {
+            self.freeEngine()
+            Teardowns.end(ticket)
+            try after()
         }
     }
 
-    /// The not-loaded state, published to the JS thread ahead of the teardown
-    /// on `queue`; also moves the epoch so work still in flight lands nowhere.
-    private func markUnloaded() {
-        withSnapshot { s in
-            s.epoch += 1
-            s.lifecycle += 1
-            s.isLoaded = false
-            s.history = []
-            s.stats = .zero
-            s.contextTokens = -1
-            s.modelSizeBytes = 0
+    /// Cancels the message that is running, if its conversation has ended. The
+    /// engine drops a cancel that comes while it has no task for the message
+    /// (it is still preparing the input, or between taking that in and
+    /// answering), so this repeats it until the message has returned. It never
+    /// waits. Only for a conversation about to be replaced or freed: the
+    /// engine can't go on with a cancelled one.
+    ///
+    /// With `singleThreadedExecution` the message runs to its end: the engine
+    /// takes no lock in that mode, so a cancel from another thread could crash.
+    private func cancelGeneration() {
+        let cancelled: Bool = withSnapshot { s in
+            guard let message = s.generating, message.epoch != s.epoch, !s.singleThreaded else { return false }
+            litert_lm_conversation_cancel_process(message.conversation)
+            return true
+        }
+        guard cancelled else { return }
+        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + .milliseconds(50)) {
+            self.cancelGeneration()
         }
     }
-    
+
     // MARK: - Async Operations
-    
+
     public func loadModel(modelPath: String, config: LLMConfig?) throws -> Promise<Void> {
-        let promise = Promise<Void>()
-        // A new load replaces the conversation: work still in flight in the
-        // old one lands nowhere, and a close() or unload() that follows wins.
-        let started: Int? = withSnapshot { s in
-            guard !s.closed else { return nil }
-            s.epoch += 1
-            s.lifecycle += 1
+        endModel()
+        let lifecycle: Int = withSnapshot { s in
+            s.modelPath = modelPath
             return s.lifecycle
         }
-        guard let lifecycle = started else {
-            promise.reject(withError: LiteRTLMNativeError(
-                .load, status: "FAILED_PRECONDITION",
-                "This LiteRTLM instance is closed; create a new one with createLLM()."))
-            return promise
-        }
-        cancelGeneration()
         let teardownsBefore = Teardowns.mark()
+        return Promise.parallel(queue) {
+            try self.load(modelPath, config, lifecycle: lifecycle, after: teardownsBefore)
+        }
+    }
 
-        queue.async {
-            // Teardown any previous contexts
-            self.closeInternal()
-            // An engine another instance closed before this call is still
-            // being freed on its own queue; don't hold both in memory.
-            Teardowns.wait(through: teardownsBefore)
+    /// The body of `loadModel`. A load that a later loadModel(), unload() or
+    /// close() has overtaken puts no engine in service (the JS layer rejects it).
+    private func load(_ modelPath: String, _ config: LLMConfig?, lifecycle: Int, after teardowns: Int) throws {
+        if withSnapshot({ $0.closed }) {
+            throw LiteRTLMNativeError(
+                .load, status: "FAILED_PRECONDITION",
+                "This LiteRTLM instance is closed; create a new one with createLLM().")
+        }
+        freeEngine()
+        // An engine another instance closed before this call is still being
+        // freed on its own queue; don't hold both in memory.
+        Teardowns.wait(through: teardowns)
 
-            // A framework from another C API version must not be called at all.
-            do { try EngineAPI.requireCompatible(.load) } catch {
-                promise.reject(withError: error)
-                return
+        // A framework from another C API version must not be called at all.
+        try EngineAPI.requireCompatible(.load)
+        // A missing file would otherwise burn through every engine attempt
+        // below and surface as a generic creation failure.
+        guard FileManager.default.fileExists(atPath: modelPath) else {
+            throw LiteRTLMNativeError(
+                .load, status: "NOT_FOUND", code: "MODEL_NOT_FOUND", "Model file not found: \(modelPath)")
+        }
+
+        self.config = config
+        guard let engine = try createEngine(modelPath, lifecycle: lifecycle) else { return }
+        engineLock.lock()
+        self.engine = engine
+        engineLock.unlock()
+        replaceConversation()
+        if case .failure(let failure) = conversation {
+            freeEngine()
+            throw failure
+        }
+
+        let attributes = try? FileManager.default.attributesOfItem(atPath: modelPath)
+        withSnapshot { s in
+            // Overtaken while the engine was created: the call that did it frees the engine next.
+            guard s.lifecycle == lifecycle else { return }
+            s.isLoaded = true
+            s.singleThreaded = config?.singleThreadedExecution ?? false
+            s.modelSizeBytes = attributes?[.size] as? Int ?? 0
+            // A reset called during the load may bring a transcript; its size is unknown.
+            if s.history.isEmpty { s.contextTokens = 0 }
+        }
+    }
+
+    /// An engine for `modelPath` as configured, else a progressively more
+    /// conservative one on the CPU. Nil once another call has overtaken the load.
+    private func createEngine(_ modelPath: String, lifecycle: Int) throws -> OpaquePointer? {
+        backend = config?.backend ?? .cpu
+        // The iOS framework has no NPU backend.
+        let main = backend == .cpu ? "cpu" : "gpu"
+
+        // Encoders come from the bundle's own metadata (LiteRT-LM 0.18 model
+        // info): with `multimodal` unset, every encoder the bundle has loads,
+        // each on the backend the bundle declares (Gemma 4 E2B: CPU for
+        // both — ~45 MB and ~0.3 s at load; images add their memory only
+        // when sent). `multimodal: false` keeps the engine text-only. Only
+        // when the metadata is unreadable does 0.7's file-name default
+        // apply; that fallback is deprecated and goes in 1.0.
+        let plan = ModelBundle.encoderPlan(modelPath)
+        let wantEncoders = config?.multimodal ?? (plan != nil || Self.legacyMultimodalHint(modelPath))
+        // Unreadable metadata (older bundles): 0.7's choice — GPU vision, CPU audio.
+        let vision = wantEncoders ? (plan == nil ? "gpu" : plan?.vision) : nil
+        let audio = wantEncoders ? (plan == nil ? "cpu" : plan?.audio) : nil
+        if config?.multimodal == true, let p = plan, p.vision == nil && p.audio == nil {
+            NSLog("[LiteRTLM] multimodal: true, but this bundle has no vision or audio encoder — loading text-only")
+        }
+
+        // Whether the bundle ships a drafter; without one, speculation is skipped.
+        bundleHasDrafter = (try? ModelBundle.read(modelPath))?.hasSpeculativeDecoding ?? false
+
+        // Fails only for a severity the engine doesn't know.
+        litert_lm_set_min_log_level(kLiteRtLmLogSeverityWarning)
+
+        // The requested configuration first, then progressively more
+        // conservative CPU ones — each distinct attempt tried once, and never
+        // with an encoder the caller didn't ask for or the bundle lacks.
+        var attempts = [(main: main, vision: vision, audio: audio)]
+        for fallback in [
+            ("cpu", vision, audio),                                  // keep the encoders' backends
+            ("cpu", vision == nil ? nil : "cpu", audio == nil ? nil : "cpu"), // everything on CPU
+            ("cpu", nil as String?, nil as String?),                 // text only
+        ] where !attempts.contains(where: { $0.main == fallback.0 && $0.vision == fallback.1 && $0.audio == fallback.2 }) {
+            attempts.append(fallback)
+        }
+        /// The engine's own reason for the most recent failed attempt.
+        var lastError: LiteRTLMNativeError?
+        for (index, attempt) in attempts.enumerated() {
+            if withSnapshot({ $0.lifecycle }) != lifecycle { return nil }
+            if index == 1 {
+                NSLog("[LiteRTLM] %@ engine failed — trying the CPU fallbacks", main.uppercased())
             }
-
-            // A missing file would otherwise burn through all four engine
-            // attempts below and surface as a generic creation failure.
-            guard FileManager.default.fileExists(atPath: modelPath) else {
-                promise.reject(withError: LiteRTLMNativeError(
-                    .load, status: "NOT_FOUND", code: "MODEL_NOT_FOUND",
-                    "Model file not found: \(modelPath)"))
-                return
-            }
-            
-            self.config = config
-            self.backend = config?.backend ?? .cpu
-            self.exactStats = config?.exactStats ?? false
-            self.singleThreadedExecution = config?.singleThreadedExecution ?? false
-            self.enableStructuredOutput = config?.enableStructuredOutput ?? false
-
-            // Map main backend string
-            let mainBackendStr = self.backend == .gpu ? "gpu" : (self.backend == .npu ? "gpu" : "cpu")
-            
-            // Encoders come from the bundle's own metadata (LiteRT-LM 0.18 model
-            // info): with `multimodal` unset, every encoder the bundle has loads,
-            // each on the backend the bundle declares (Gemma 4 E2B: CPU for
-            // both — ~45 MB and ~0.3 s at load; images add their memory only
-            // when sent). `multimodal: false` keeps the engine text-only. Only
-            // when the metadata is unreadable does 0.7's file-name default
-            // apply; that fallback is deprecated and goes in 1.0.
-            let plan = ModelBundle.encoderPlan(modelPath)
-            let wantEncoders = config?.multimodal ?? (plan != nil || Self.legacyMultimodalHint(modelPath))
-            // Unreadable metadata (older bundles): 0.7's choice — GPU vision, CPU audio.
-            let visionBackend = wantEncoders ? (plan == nil ? "gpu" : plan?.vision) : nil
-            let audioBackend = wantEncoders ? (plan == nil ? "cpu" : plan?.audio) : nil
-            if config?.multimodal == true, let p = plan, p.vision == nil && p.audio == nil {
-                NSLog("[LiteRTLM] multimodal: true, but this bundle has no vision or audio encoder — loading text-only")
-            }
-            
-            // Whether the bundle ships a drafter; without one, speculation is skipped.
-            self.bundleHasDrafter = (try? ModelBundle.read(modelPath))?.hasSpeculativeDecoding ?? false
-
-            var rawEngine: OpaquePointer? = nil
-            /// The engine's own reason for the most recent failed attempt.
-            var lastEngineError: LiteRTLMNativeError?
-
-            // Set LiteRT C Log Level to WARNING for clean production output.
-            // v0.15: takes a typed LiteRtLmLogSeverity (previously a raw int,
-            // where 2 was INFO — WARNING is the intended level).
+            let settings: OpaquePointer
             do {
-                try LiteRTLMNativeError.check(.load, "Failed to set the engine's log level") {
-                    litert_lm_set_min_log_level(kLiteRtLmLogSeverityWarning)
-                }
-            } catch {
-                NSLog("[LiteRTLM] %@", "\(error)")
-            }
-
-            // One attempt: the engine, or nil with the engine's reason in
-            // `lastEngineError`. A setting the engine rejects throws instead:
-            // every attempt would fail on it the same way.
-            let createEngine = { (main: String, vision: String?, audio: String?) throws -> OpaquePointer? in
-                let settings: OpaquePointer
-                do {
-                    settings = try LiteRTLMNativeError.created(.load, "Invalid engine settings (\(main))") { out in
-                        modelPath.withCString { modelC in
-                            withOptionalCString(main) { mainC in
-                                withOptionalCString(vision) { visionC in
-                                    withOptionalCString(audio) { audioC in
-                                        litert_lm_engine_settings_create(modelC, mainC, visionC, audioC, out)
-                                    }
-                                }
-                            }
+                settings = try LiteRTLMNativeError.created(.load, "Invalid engine settings (\(attempt.main))") { out in
+                    withOptionalCString(attempt.vision) { visionC in
+                        withOptionalCString(attempt.audio) { audioC in
+                            litert_lm_engine_settings_create(modelPath, attempt.main, visionC, audioC, out)
                         }
                     }
-                } catch let error as LiteRTLMNativeError {
-                    lastEngineError = error
-                    return nil
                 }
-                defer { litert_lm_engine_settings_delete(settings) }
-
-                try self.configureEngineSettings(settings, modelPath: modelPath)
-
-                do {
-                    return try LiteRTLMNativeError.created(.load, "Failed to create the engine (\(main))") {
-                        litert_lm_engine_create(settings, $0)
-                    }
-                } catch let error as LiteRTLMNativeError {
-                    lastEngineError = error
-                    return nil
+            } catch let error as LiteRTLMNativeError {
+                lastError = error
+                continue
+            }
+            defer { litert_lm_engine_settings_delete(settings) }
+            // A setting the engine rejects ends the load: every attempt would
+            // fail on it the same way.
+            try configureEngineSettings(settings, modelPath: modelPath)
+            do {
+                let engine = try LiteRTLMNativeError.created(.load, "Failed to create the engine (\(attempt.main))") {
+                    litert_lm_engine_create(settings, $0)
                 }
-            }
-            
-            // The requested configuration first, then progressively more
-            // conservative CPU ones — each distinct attempt tried once, and never
-            // with an encoder the caller didn't ask for or the bundle lacks.
-            let vision = visionBackend, audio = audioBackend
-            var attempts: [(main: String, vision: String?, audio: String?)] = [(mainBackendStr, vision, audio)]
-            for fallback in [
-                ("cpu", vision, audio),                                  // keep the encoders' backends
-                ("cpu", vision == nil ? nil : "cpu", audio == nil ? nil : "cpu"), // everything on CPU
-                ("cpu", nil as String?, nil as String?),                 // text only
-            ] where !attempts.contains(where: { $0.main == fallback.0 && $0.vision == fallback.1 && $0.audio == fallback.2 }) {
-                attempts.append(fallback)
-            }
-            for (index, attempt) in attempts.enumerated() {
-                if index == 1 {
-                    NSLog("[LiteRTLM] %@ engine failed — trying the CPU fallbacks", mainBackendStr.uppercased())
+                hasVisionEncoder = attempt.vision != nil
+                hasAudioEncoder = attempt.audio != nil
+                if index > 0 {
+                    NSLog("[LiteRTLM] Loaded with the fallback (main %@, vision %@, audio %@)",
+                          attempt.main, attempt.vision ?? "none", attempt.audio ?? "none")
+                    backend = .cpu
                 }
-                do {
-                    rawEngine = try createEngine(attempt.main, attempt.vision, attempt.audio)
-                } catch {
-                    promise.reject(withError: error)
-                    return
-                }
-                if rawEngine != nil {
-                    self.hasVisionEncoder = attempt.vision != nil
-                    self.hasAudioEncoder = attempt.audio != nil
-                    if index > 0 {
-                        NSLog("[LiteRTLM] Loaded with the fallback (main %@, vision %@, audio %@)",
-                              attempt.main, attempt.vision ?? "none", attempt.audio ?? "none")
-                        self.backend = .cpu
-                    }
-                    break
-                }
+                return engine
+            } catch let error as LiteRTLMNativeError {
+                lastError = error
             }
-            
-            guard let engine = rawEngine else {
-                // Report the last attempt (the most permissive config): if even
-                // CPU text-only failed, its reason is the real one.
-                let reason = lastEngineError
-                    ?? LiteRTLMNativeError(.load, status: "UNKNOWN", "Failed to create the LiteRT-LM engine")
-                promise.reject(withError: LiteRTLMNativeError(
-                    .load, status: reason.status, code: reason.code,
-                    "\(reason.message) — tried \(mainBackendStr), then the CPU fallbacks"))
-                return
-            }
-            
-            self.engineLock.lock()
-            self.engine = engine
-            self.engineLock.unlock()
-            let conversationFailure = self.createNewConversation()
-            self.loadedModelPath = modelPath
-
-            if let failure = conversationFailure {
-                self.closeInternal()
-                promise.reject(withError: failure)
-                return
-            }
-
-            let attributes = try? FileManager.default.attributesOfItem(atPath: modelPath)
-            let tokens = self.conversation.map(Self.tokenCount) ?? -1
-            self.withSnapshot { s in
-                // A close() or unload() called during the load wins; its
-                // teardown is already queued behind this block.
-                guard s.lifecycle == lifecycle else { return }
-                s.isLoaded = true
-                s.modelSizeBytes = attributes?[.size] as? Int ?? 0
-                s.contextTokens = tokens
-            }
-            promise.resolve()
         }
-        
-        return promise
+        // The last attempt is the most permissive: if even CPU text-only
+        // failed, its reason is the real one.
+        let reason = lastError!
+        throw LiteRTLMNativeError(
+            .load, status: reason.status, code: reason.code,
+            "\(reason.message) — tried \(main), then the CPU fallbacks")
     }
-    
+
     // Legacy inference — shapes mirror src/inferenceRouting.ts; JS createLLM routes via execute.
     public func sendMessage(message: String) throws -> Promise<String> {
         try execute(parts: [.textPart(message)], onToken: nil, options: nil)
@@ -624,32 +578,16 @@ public class HybridLiteRTLM: HybridLiteRTLMSpec_base, HybridLiteRTLMSpec_protoco
         )
     }
     
+    /// Deletes a downloaded model; the loaded one is unloaded first.
     public func deleteModel(fileName: String) throws -> Promise<Void> {
-        let promise = Promise<Void>()
-        
-        queue.async {
-            do {
-                try self.modelStore.deleteFile(fileName: fileName)
-                let currentlyLoadedName = self.loadedModelPath.map { ($0 as NSString).lastPathComponent.lowercased() }
-                if let loadedName = currentlyLoadedName, loadedName == fileName.lowercased() {
-                    if self.engine != nil {
-                        // A stream's turn still waiting to be recorded lands nowhere.
-                        self.withSnapshot { $0.epoch += 1 }
-                        self.closeInternal()
-                    }
-                    // The backing file is gone — clear the stale path even if
-                    // no engine was live (closeInternal handles the loaded case).
-                    self.loadedModelPath = nil
-                }
-                promise.resolve()
-            } catch {
-                promise.reject(withError: error)
-            }
+        let loaded = withSnapshot { $0.modelPath }.map { ($0 as NSString).lastPathComponent }
+        guard loaded?.lowercased() == fileName.lowercased() else {
+            return Promise.parallel { try self.modelStore.deleteFile(fileName: fileName) }
         }
-        
-        return promise
+        endModel()
+        return teardown { try self.modelStore.deleteFile(fileName: fileName) }
     }
-    
+
     // MARK: - Internal Engine Helpers
 
     /// The deprecated `maxTokens` sets both limits, when neither newer field is set.
@@ -667,7 +605,7 @@ public class HybridLiteRTLM: HybridLiteRTLMSpec_base, HybridLiteRTLMSpec_protoco
         try set("maxContextTokens \(maxContextTokens)") {
             litert_lm_engine_settings_set_max_num_tokens(s, maxContextTokens)
         }
-        if exactStats {
+        if config?.exactStats == true {
             try set("benchmark mode (exactStats)") { litert_lm_engine_settings_enable_benchmark(s) }
         }
 
@@ -719,46 +657,56 @@ public class HybridLiteRTLM: HybridLiteRTLMSpec_base, HybridLiteRTLMSpec_protoco
         }
     }
 
-    /// Replace the active conversation. Returns the failure (nil on success);
-    /// must run on `queue` so the engine's thread-local error is readable.
-    @discardableResult
-    private func createNewConversation(
-        initialMessagesJson: String? = nil,
-        systemPromptOverride: String? = nil,
+    /// Puts a new conversation in place of the live one; does nothing without a model.
+    private func replaceConversation(
+        _ transcript: [Message] = [],
+        systemPrompt: String? = nil,
         speculativeDecoding: SpeculativeDecodingMode? = nil
-    ) -> LiteRTLMNativeError? {
-        guard let engine = self.engine else {
-            return LiteRTLMNativeError(.load, status: "FAILED_PRECONDITION", code: "MODEL_NOT_LOADED",
-                                       "No model loaded. Call loadModel() first.")
-        }
-
-        if self.conversation != nil {
-            settleStreams()
-            if let oldConv = swapConversation(nil) {
-                litert_lm_conversation_delete(oldConv)
-            }
-        }
-
-        do {
-            let created = try makeConversation(
-                engine,
-                initialMessagesJson: initialMessagesJson,
-                systemPromptOverride: systemPromptOverride,
-                speculativeDecoding: speculativeDecoding)
-            swapConversation(created)
-            return nil
-        } catch let error as LiteRTLMNativeError {
-            return error
-        } catch {
-            return LiteRTLMNativeError(.load, status: "UNKNOWN", "Failed to create the conversation: \(error)")
+    ) {
+        guard let engine = engine else { return }
+        deleteConversation()
+        conversation = Result {
+            try makeConversation(engine, transcript: transcript, systemPromptOverride: systemPrompt,
+                                 speculativeDecoding: speculativeDecoding)
         }
     }
 
+    private func deleteConversation() {
+        if case .success(let live) = conversation {
+            litert_lm_conversation_delete(live)
+        }
+        conversation = nil
+        constrained = false
+    }
+
+    /// The conversation to send a message with these `options` in. The engine
+    /// keeps a message's responseSchema or responseRegex for every later
+    /// message that has none (as of 0.21); a clone goes on from the same state
+    /// without it.
+    func conversation(for options: ExecuteOptions?) throws -> OpaquePointer {
+        guard let live = conversation else {
+            throw LiteRTLMNativeError(.execute, status: "FAILED_PRECONDITION", code: "MODEL_NOT_LOADED",
+                                      "No model loaded. Call loadModel() first.")
+        }
+        var current = try live.get()
+        let constrains = options?.responseSchema != nil || options?.responseRegex != nil
+        if constrained && !constrains {
+            let clone = try LiteRTLMNativeError.created(.execute, "Failed to end the last message's constraint") {
+                litert_lm_conversation_clone(current, $0)
+            }
+            deleteConversation()
+            conversation = .success(clone)
+            current = clone
+        }
+        constrained = constrains
+        return current
+    }
+
     /// A new conversation on `engine` with this load's settings. Throws the
-    /// engine's reason when a setting or the creation fails. On `queue`.
+    /// engine's reason when a setting or the creation fails.
     private func makeConversation(
         _ engine: OpaquePointer,
-        initialMessagesJson: String?,
+        transcript: [Message],
         systemPromptOverride: String?,
         speculativeDecoding: SpeculativeDecodingMode?
     ) throws -> OpaquePointer {
@@ -793,24 +741,11 @@ public class HybridLiteRTLM: HybridLiteRTLMSpec_base, HybridLiteRTLMSpec_protoco
         try set("the sampler seed") { litert_lm_sampler_params_set_seed(sampler, 0) }
         try set("the sampler parameters") { litert_lm_session_config_set_sampler_params(sessionConfig, sampler) }
 
-        // A LoRA file the engine can't open is reported and skipped, as before 0.19.
-        if let loraPath = config?.loraPath {
-            do {
-                try set("the LoRA path \(loraPath)") {
-                    loraPath.withCString { litert_lm_session_config_set_lora_path(sessionConfig, $0) }
-                }
-            } catch {
-                NSLog("[LiteRTLM] %@ — continuing without it", "\(error)")
-            }
+        if let path = config?.loraPath {
+            try set("the LoRA path \(path)") { litert_lm_session_config_set_lora_path(sessionConfig, path) }
         }
-        if let audioLoraPath = config?.audioLoraPath {
-            do {
-                try set("the audio LoRA path \(audioLoraPath)") {
-                    audioLoraPath.withCString { litert_lm_session_config_set_audio_lora_path(sessionConfig, $0) }
-                }
-            } catch {
-                NSLog("[LiteRTLM] %@ — continuing without it", "\(error)")
-            }
+        if let path = config?.audioLoraPath {
+            try set("the audio LoRA path \(path)") { litert_lm_session_config_set_audio_lora_path(sessionConfig, path) }
         }
 
         // Per conversation: unset inherits the engine's mode; on or adaptive
@@ -838,7 +773,7 @@ public class HybridLiteRTLM: HybridLiteRTLMSpec_base, HybridLiteRTLMSpec_protoco
             }
         }
 
-        if enableStructuredOutput {
+        if config?.enableStructuredOutput == true {
             // v0.15: initialize the LLGuidance constraint provider so per-message
             // responseSchema/responseRegex constraints can be applied.
             try set("enableStructuredOutput") {
@@ -881,9 +816,10 @@ public class HybridLiteRTLM: HybridLiteRTLMSpec_base, HybridLiteRTLMSpec_protoco
             }
         }
 
-        if let messagesJson = initialMessagesJson, !messagesJson.isEmpty {
-            // Seed the conversation with a prior transcript (multi-conversation
-            // switching). The engine re-prefills these on the next message.
+        // Seed the conversation with a prior transcript (multi-conversation
+        // switching), in the engine's own message format, tool exchanges
+        // included. The engine takes it in with the next message.
+        if let messagesJson = Self.engineMessagesJson(transcript) {
             try set("the replayed transcript") {
                 messagesJson.withCString { litert_lm_conversation_config_set_messages(convConfig, $0) }
             }
@@ -899,21 +835,12 @@ public class HybridLiteRTLM: HybridLiteRTLMSpec_base, HybridLiteRTLMSpec_protoco
             litert_lm_conversation_create(engine, convConfig, $0)
         }
     }
-    
 
-    /// Free the conversation and engine. Runs on `queue` (or in deinit).
-    private func closeInternal() {
+    /// Runs on `queue` (or in deinit).
+    private func freeEngine() {
+        deleteConversation()
         hasVisionEncoder = false
         hasAudioEncoder = false
-        loadedModelPath = nil
-        conversationFailure = nil
-
-        if self.conversation != nil {
-            settleStreams()
-            if let conversation = swapConversation(nil) {
-                litert_lm_conversation_delete(conversation)
-            }
-        }
         // countTokens() holds engineLock while it uses the engine; once the
         // pointer is cleared under it, no caller can still be using it.
         engineLock.lock()
@@ -923,109 +850,8 @@ public class HybridLiteRTLM: HybridLiteRTLMSpec_base, HybridLiteRTLMSpec_protoco
         if let engine = engine {
             litert_lm_engine_delete(engine)
         }
-
-        withSnapshot { s in
-            s.isLoaded = false
-            s.history = []
-            s.stats = .zero
-            s.contextTokens = -1
-            s.modelSizeBytes = 0
-        }
     }
 
-    // MARK: - Generations in flight
-
-    /// Install a conversation (or none) and return the one it replaces. The
-    /// caller, on `queue`, deletes the old one: once it's out of the property,
-    /// cancelGeneration() can't reach it.
-    @discardableResult
-    private func swapConversation(_ new: OpaquePointer?) -> OpaquePointer? {
-        conversationLock.lock()
-        defer { conversationLock.unlock() }
-        let old = conversation
-        conversation = new
-        return old
-    }
-
-    /// Stop whatever the current conversation is generating — a blocking
-    /// send on `queue` or a stream on the engine's thread — without waiting:
-    /// it ends at its next decode step with a CANCELLED error. Callable from
-    /// any thread. Only for a conversation about to be replaced or freed,
-    /// since LiteRT-LM leaves a cancelled session unusable.
-    private func cancelGeneration() {
-        conversationLock.lock()
-        defer { conversationLock.unlock() }
-        if let conversation = conversation {
-            Self.cancel(conversation)
-        }
-    }
-
-    /// Request a cancel (c/conversation.h: it doesn't wait). Fails only for a
-    /// NULL conversation, which never reaches here; logged if it ever does.
-    private static func cancel(_ conversation: OpaquePointer) {
-        do {
-            try LiteRTLMNativeError.check(.execute, "Failed to cancel the message generating") {
-                litert_lm_conversation_cancel_process(conversation)
-            }
-        } catch {
-            NSLog("[LiteRTLM] %@", "\(error)")
-        }
-    }
-
-    /// Before a conversation is deleted: a stream still generating on the
-    /// engine's thread is cancelled, and this waits for its last callback so
-    /// the conversation isn't freed under it. The session's destructor waits
-    /// for the task to return. Runs on `queue`, never on the JS thread.
-    private func settleStreams() {
-        guard withSnapshot({ $0.streamsInFlight }) > 0, let conversation = conversation else { return }
-        Self.cancel(conversation)
-        // A cancel lands at the next decode step, but a prefill runs to the
-        // end first, which can take a while for a long prompt. Freeing the
-        // conversation before the stream's last callback would pull it out
-        // from under the engine, so wait it out.
-        while streams.wait(timeout: .now() + 10) == .timedOut {
-            NSLog("[LiteRTLM] Still waiting for a cancelled stream to end before freeing its conversation")
-        }
-    }
-
-    /// Call on `queue` right before starting a stream.
-    func streamStarted() {
-        withSnapshot { $0.streamsInFlight += 1 }
-        streams.enter()
-    }
-
-    /// Call exactly once per started stream, from its final or error callback
-    /// (the engine's thread) or when it failed to start.
-    func streamEnded() {
-        withSnapshot { $0.streamsInFlight -= 1 }
-        streams.leave()
-    }
-
-    /// On `queue`, wait for streams still generating before counting the
-    /// engine's turns for `exactStats`. LiteRT-LM 0.20 can refill after a
-    /// stream ends, so `awaitEngineRefill` waits for that work separately.
-    func awaitStreams() {
-        while streams.wait(timeout: .now() + 10) == .timedOut {
-            NSLog("[LiteRTLM] Still waiting for a stream to end before counting the next message's turns")
-        }
-    }
-
-    /// LiteRT-LM 0.20 refills a reply without its thought once its decode ends, and a
-    /// stream's last callback can come before that refill is done. A blocking message
-    /// returns after the refill. Wait on `queue` outside the stream callback before
-    /// reading the engine's counts.
-    /// Skip the wait while a stream is in flight because it waits for later messages too.
-    func awaitEngineRefill(_ conversation: OpaquePointer) {
-        if withSnapshot({ $0.streamsInFlight }) > 0 { return }
-        do {
-            try LiteRTLMNativeError.check(.execute, "Failed to wait for the reply refill") {
-                litert_lm_conversation_wait_until_done(conversation)
-            }
-        } catch {
-            NSLog("[LiteRTLM] %@", "\(error)")
-        }
-    }
-    
     /// 0.7's default for `multimodal` when unset (on for Gemma 3n / Gemma 3
     /// file names), now only for bundles whose metadata can't be read.
     /// Deprecated — the JS layer warns; removed in 1.0.
@@ -1034,87 +860,6 @@ public class HybridLiteRTLM: HybridLiteRTLMSpec_base, HybridLiteRTLMSpec_protoco
         return name.contains("3n") || name.contains("gemma3")
     }
 
-    // MARK: - Internal Preprocessing Helpers (for extension files)
-    
-    private let kControlTokens = [
-        "<end_of_turn>",
-        "<start_of_turn>model",
-        "<start_of_turn>user",
-        "<start_of_turn>",
-        "<eos>"
-    ]
-    
-    func stripControlTokens(_ text: String) -> String {
-        var result = text
-        for tok in kControlTokens {
-            result = result.replacingOccurrences(of: tok, with: "")
-        }
-        return result
-    }
-    
-    /// Where `text` ends in what may be the start of a control token ("<end_of").
-    func incompleteControlToken(in text: String) -> String.Index? {
-        guard let start = text.lastIndex(of: "<") else { return nil }
-        let tail = text[start...]
-        return kControlTokens.contains { $0.count > tail.count && $0.hasPrefix(tail) } ? start : nil
-    }
-    
-    /// The thought text of a streamed chunk: LiteRT-LM 0.19 parses a bundle's
-    /// reasoning channel out of the reply, into
-    /// `{"role":"assistant","channels":{"thought":…},"reasoning_content":…}`.
-    func extractThoughtFromResponse(_ jsonResponse: String) -> String {
-        guard jsonResponse.contains("\"reasoning_content\""),
-              let data = jsonResponse.data(using: .utf8),
-              let json = try? JSONSerialization.jsonObject(with: data, options: []) as? [String: Any],
-              let thought = json["reasoning_content"] as? String
-        else { return "" }
-        return thought
-    }
-
-    /// Thought text in the marker pair JS turns into `thinking` events
-    /// (NATIVE_THINKING_CHANNEL in src/core/streamEvents.ts; mirrors Android).
-    static func thinkingMarker(_ text: String) -> String {
-        "<litertlm:thinking>\(text)</litertlm:thinking>"
-    }
-
-    func extractTextFromResponse(_ jsonResponse: String) -> String {
-        guard let data = jsonResponse.data(using: .utf8) else {
-            return stripControlTokens(jsonResponse)
-        }
-        do {
-            if let json = try JSONSerialization.jsonObject(with: data, options: []) as? [String: Any] {
-                var textResult = ""
-                if let content = json["content"] {
-                    if let contentString = content as? String {
-                        textResult += contentString
-                    } else if let contentArray = content as? [[String: Any]] {
-                        for part in contentArray {
-                            if let type = part["type"] as? String, type == "text", let text = part["text"] as? String {
-                                textResult += text
-                            }
-                        }
-                    }
-                }
-                // Tool calls arrive as {"role":"assistant","tool_calls":[{"type":
-                // "function","function":{"name":…,"arguments":{…}}}]} (verified on
-                // Gemma 4 E2B). Surface them in the <tool_call>{json}</tool_call>
-                // marker protocol the JS event parser understands instead of
-                // leaking the raw message JSON into the token stream. Made from
-                // the response's text, so the arguments keep the model's order.
-                if json["tool_calls"] is [[String: Any]],
-                   let calls = JSONText.member("tool_calls", of: jsonResponse).flatMap(JSONText.elements(of:)) {
-                    textResult += calls.map(Self.toolCallMarker).joined()
-                }
-                // A message-shaped payload never leaks raw JSON — if it carried
-                // neither text nor tool calls, it contributes nothing.
-                if json["role"] != nil || json["content"] != nil || json["tool_calls"] != nil {
-                    return stripControlTokens(textResult)
-                }
-            }
-        } catch {}
-        return stripControlTokens(jsonResponse)
-    }
-    
 }
 
 extension GenerationStats {

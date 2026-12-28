@@ -57,13 +57,6 @@ struct LiteRTLMNativeError: Error, CustomStringConvertible, LocalizedError {
         return raw > 0 && raw < statusNames.count ? statusNames[raw] : "UNKNOWN"
     }
 
-    /// Reset the calling thread's engine error message. Optional since C API
-    /// 1.0 (a failing call always records its own); `check` does it anyway,
-    /// so a message can never come from an older failure.
-    static func clearEngineError() {
-        litert_lm_clear_last_error()
-    }
-
     /// The error for a C call that returned `status` (not OK).
     ///
     /// Must run on the thread that made the failing call, immediately after
@@ -102,7 +95,6 @@ struct LiteRTLMNativeError: Error, CustomStringConvertible, LocalizedError {
         _ phase: NativePhase, _ context: @autoclosure () -> String,
         _ call: () -> LiteRtLmStatusCode
     ) throws {
-        clearEngineError()
         let status = call()
         if status != kLiteRtLmStatusOk {
             throw fromEngine(phase, status: status, context: context())

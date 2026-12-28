@@ -187,15 +187,13 @@ class HybridLiteRTLMTests: XCTestCase {
     }
 
     func testDeleteModelCleanupLogic() async throws {
-        bridge.loadedModelPath = "/path/to/my_loaded_model.litertlm"
+        bridge.withSnapshot { $0.modelPath = "/path/to/my_loaded_model.litertlm" }
 
-        let promise1 = try bridge.deleteModel(fileName: "other_model.litertlm")
-        _ = try await promise1.await()
-        XCTAssertEqual(bridge.loadedModelPath, "/path/to/my_loaded_model.litertlm")
+        _ = try await bridge.deleteModel(fileName: "other_model.litertlm").await()
+        XCTAssertEqual(bridge.withSnapshot { $0.modelPath }, "/path/to/my_loaded_model.litertlm")
 
-        let promise2 = try bridge.deleteModel(fileName: "my_loaded_model.litertlm")
-        _ = try await promise2.await()
-        XCTAssertNil(bridge.loadedModelPath)
+        _ = try await bridge.deleteModel(fileName: "my_loaded_model.litertlm").await()
+        XCTAssertNil(bridge.withSnapshot { $0.modelPath })
     }
 
     func testExecutePathPrecedenceOverBuffer() async throws {
@@ -383,19 +381,14 @@ class HybridLiteRTLMTests: XCTestCase {
         }
     }
 
-    func testConcurrentExecuteAndUnloadDoesNotCrash() async throws {
-        // Hammer the serial engine queue from two directions. Every call is
-        // expected to reject (no model); the invariant is no crash/deadlock.
+    func testMessagesSentWhileAnotherThreadUnloadsAllReject() async throws {
         await withTaskGroup(of: Void.self) { group in
             group.addTask {
                 for _ in 0..<20 {
-                    if let promise = try? self.bridge.execute(
-                        parts: [MultimodalPart(type: .text, text: "hi", path: nil, imageBuffer: nil, audioBuffer: nil, name: nil, responseJson: nil)],
-                        onToken: nil,
-                        options: nil
-                    ) {
-                        _ = try? await promise.await()
-                    }
+                    do {
+                        _ = try await self.bridge.execute(parts: [.textPart("hi")], onToken: nil, options: nil).await()
+                        XCTFail("a message ran without a model")
+                    } catch {}
                 }
             }
             group.addTask {
@@ -408,14 +401,22 @@ class HybridLiteRTLMTests: XCTestCase {
         XCTAssertFalse(try bridge.isReady())
     }
 
-    func testResetAndCloseUpdateStateAtOnce() throws {
+    func testTheTranscriptEndsWithItsModel() throws {
         let transcript = #"[{"role":"user","content":"hi"},{"role":"model","content":"hello"}]"#
-        try bridge.resetConversation(historyJson: transcript, systemPrompt: nil)
-        XCTAssertEqual(try bridge.getHistory().map(\.role), [.user, .model])
-        try bridge.close()
-        XCTAssertTrue(try bridge.getHistory().isEmpty)
-        XCTAssertFalse(try bridge.isReady())
-        XCTAssertEqual(try bridge.getContextTokenCount(), -1)
+        let endings: [(name: String, call: (HybridLiteRTLM) throws -> Void)] = [
+            ("loadModel", { _ = try $0.loadModel(modelPath: "/nonexistent/model.litertlm", config: nil) }),
+            ("unload", { _ = try $0.unload() }),
+            ("close", { try $0.close() }),
+        ]
+        for ending in endings {
+            let bridge = HybridLiteRTLM()
+            try bridge.resetConversation(historyJson: transcript, systemPrompt: nil)
+            XCTAssertEqual(try bridge.getHistory().map(\.role), [.user, .model], ending.name)
+            XCTAssertEqual(try bridge.getContextTokenCount(), -1, "\(ending.name): unknown without a model")
+            try ending.call(bridge)
+            XCTAssertTrue(try bridge.getHistory().isEmpty, ending.name)
+            XCTAssertFalse(try bridge.isReady(), ending.name)
+        }
     }
 
     /// A load waits for engines closed before it was called — and only those,
@@ -491,7 +492,7 @@ class HybridLiteRTLMTests: XCTestCase {
     }
 
     func testNativeErrorFromEngineWithoutAMessageKeepsTheStatus() {
-        LiteRTLMNativeError.clearEngineError()
+        litert_lm_clear_last_error()
         let e = LiteRTLMNativeError.fromEngine(.load, status: kLiteRtLmStatusInternal, context: "Nothing recorded")
         XCTAssertEqual(e.status, "INTERNAL", "C API 1.0: the status is the call's return value")
         XCTAssertEqual(e.message, "Nothing recorded")
@@ -674,7 +675,7 @@ class HybridLiteRTLMTests: XCTestCase {
     }
 
     func testCountTokensOnTheQueueGivesUpWhileTheQueueIsBusy() {
-        // singleThreadedExecution: a generating message holds `queue` for its whole stream
+        // singleThreadedExecution counts on `queue`, which a message holds until its reply is complete
         let busy = DispatchSemaphore(value: 0)
         bridge.queue.async { busy.wait() }
         let start = Date()
@@ -693,56 +694,55 @@ class HybridLiteRTLMTests: XCTestCase {
         XCTAssertEqual(Int32(js: .nan), 0)
     }
 
-    /// Run `chunks` through the streaming pipeline: what the callback gets, and the resolved reply.
-    private func stream(_ chunks: [String]) async throws -> (streamed: [String], reply: String) {
+    /// What JS gets of a reply streamed as these messages, and the reply.
+    private func stream(_ messages: [String]) throws -> (streamed: [String], reply: String) {
         var streamed: [String] = []
-        let promise = Promise<String>()
-        let ctx = ExecuteStreamContext(
-            // No epoch is negative: the turn is recorded nowhere, and the fake conversation is never used
-            inputTurns: [], epoch: -1, conversation: OpaquePointer(bitPattern: 1)!, engineMark: nil,
-            startTime: Date(), onToken: { token, done in if !done { streamed.append(token) } },
-            promise: promise, parent: bridge, cleanup: {})
-        bridge.streamStarted()
-        for chunk in chunks { chunk.withCString { bridge.emitExecuteStreamChunk(ctx: ctx, chunk: $0) } }
-        bridge.finalizeExecuteStream(ctx: ctx, streamPtr: Unmanaged.passRetained(ctx).toOpaque())
-        let reply = try await promise.await()
-        return (streamed, reply)
+        let stream = ReplyStream { token, _ in streamed.append(token) }
+        messages.forEach { stream.receive(EngineMessage(json: $0)) }
+        stream.end()
+        try stream.wait()
+        return (streamed, stream.text)
     }
 
-    func testStreamKeepsMarksThatJoinTheCharacterBeforeThem() async throws {
+    private func textMessage(_ text: String) throws -> String {
+        let message: [String: Any] = ["role": "assistant", "content": [["type": "text", "text": text]]]
+        return String(decoding: try JSONSerialization.data(withJSONObject: message), as: UTF8.self)
+    }
+
+    func testStreamKeepsMarksThatJoinTheCharacterBeforeThem() throws {
         // Tokens split Hindi, Thai, emoji and accents between a character and its marks
         for text in ["नमस्ते दुनिया", "ภาษาไทยที่", "👩‍👩‍👧 👍🏽 ❤️", "e\u{301}te\u{301}", "a\r\nb"] {
-            let result = try await stream(text.unicodeScalars.map { String($0) })
+            let result = try stream(text.unicodeScalars.map { try textMessage(String($0)) })
             XCTAssertEqual(Array(result.streamed.joined().unicodeScalars), Array(text.unicodeScalars), text)
             XCTAssertEqual(Array(result.reply.unicodeScalars), Array(text.unicodeScalars), text)
         }
     }
 
-    func testStreamHoldsBackOnlyWhatMayBeAControlToken() async throws {
-        let marker = try await stream(["\n Hi <", "end_of", "_turn>"])
-        XCTAssertEqual(marker.streamed, ["Hi "])
-        XCTAssertEqual(marker.reply, "Hi")
-        let comparison = try await stream(["a <", " b <", "e"])
-        XCTAssertEqual(comparison.streamed, ["a ", "< b ", "<e"])
-        XCTAssertEqual(comparison.reply, "a < b <e")
+    func testAStreamedReplyIsTheEnginesTextFromItsFirstWord() throws {
+        let result = try stream([textMessage("\n"), textMessage(" End with <eos"), textMessage("> if a < b.\n")])
+        XCTAssertEqual(result.streamed, ["End with <eos", "> if a < b.\n"])
+        XCTAssertEqual(result.reply, "End with <eos> if a < b.\n")
     }
 
-    func testThoughtTextStaysOutOfTheReplyAndStreamsInItsMarkers() {
-        // A thinking chunk as LiteRT-LM 0.19.1 streams it (Gemma 4 E2B)
-        let chunk = #"{"role":"assistant","channels":{"thought":"Two plus two"},"reasoning_content":"Two plus two"}"#
-        XCTAssertEqual(bridge.extractThoughtFromResponse(chunk), "Two plus two")
-        XCTAssertEqual(bridge.extractTextFromResponse(chunk), "")
-        XCTAssertEqual(HybridLiteRTLM.thinkingMarker("Two plus two"),
-                       "<litertlm:thinking>Two plus two</litertlm:thinking>")
-        // A reply chunk has none
-        XCTAssertEqual(bridge.extractThoughtFromResponse(#"{"role":"assistant","content":"It is 4."}"#), "")
+    func testAFailedStreamThrowsTheEnginesReason() {
+        let stream = ReplyStream { _, _ in }
+        stream.end(.fromStatusMessage(.execute, "CANCELLED: Task cancelled"))
+        XCTAssertThrowsError(try stream.wait()) { XCTAssertEqual(($0 as? LiteRTLMNativeError)?.status, "CANCELLED") }
+    }
+
+    func testThoughtTextStaysOutOfTheReplyAndStreamsInItsMarkers() throws {
+        // A thinking chunk as LiteRT-LM streams it (Gemma 4 E2B)
+        let thought = #"{"role":"assistant","channels":{"thought":"Two plus two"},"reasoning_content":"Two plus two"}"#
+        let result = try stream([thought, textMessage("It is 4.")])
+        XCTAssertEqual(result.streamed, ["<litertlm:thinking>Two plus two</litertlm:thinking>", "It is 4."])
+        XCTAssertEqual(result.reply, "It is 4.")
     }
 
     func testToolCallsKeepTheModelsArgumentOrder() {
         let response = #"{"role":"assistant","content":[],"tool_calls":[{"type":"function","function":{"# +
             #""name":"get_current_weather","arguments":{"zeta":1,"alpha":"</tool_call>","mid":{"b":2,"a":1}}}},"# +
             #"{"name":"bare","arguments":{"y":true,"x":null}}]}"#
-        let text = bridge.extractTextFromResponse(response)
+        let text = EngineMessage(json: response).text
         XCTAssertEqual(text,
             #"<tool_call>{"name":"get_current_weather","arguments":{"zeta":1,"alpha":"<\/tool_call>","mid":{"b":2,"a":1}}}</tool_call>"# +
             #"<tool_call>{"name":"bare","arguments":{"y":true,"x":null}}</tool_call>"#)

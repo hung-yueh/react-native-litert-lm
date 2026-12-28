@@ -2,258 +2,95 @@
 //  HybridLiteRTLM+Streaming.swift
 //  react-native-litert-lm
 //
-//  Streaming context and callback runners for the unified execute pipeline.
+//  What the engine answers: a message, or a stream of them.
 //
 
 import Foundation
-import NitroModules
 import CLiteRTLM
 
-class ExecuteStreamContext {
-    let inputTurns: [Message]
-    /// The conversation this turn belongs to (see Snapshot.epoch).
-    let epoch: Int
-    /// The conversation it streams in. Not freed before streamEnded() (see settleStreams()).
-    let conversation: OpaquePointer
-    /// With LLMConfig.exactStats: the engine's turn counts before the send.
-    let engineMark: HybridLiteRTLM.EngineTurnMark?
-    let startTime: Date
-    let onToken: (_ token: String, _ done: Bool) -> Void
-    let promise: Promise<String>
-    let parent: HybridLiteRTLM
-    let cleanup: () -> Void
-    /// The reply text sent to the callback so far.
-    var reply = ""
-    /// Reply text not sent yet: it may be the start of a control token.
-    var pending = ""
-    /// When the first token reached the callback.
-    var firstTokenTime: Date?
-    /// A chunk accessor that failed (C API 1.0 accessors return a status).
-    /// The stream still runs to its last chunk, which then fails with this.
-    var readFailure: LiteRTLMNativeError?
+/// A message from the engine: a whole reply, or one piece of a streamed one.
+struct EngineMessage {
+    /// The text, with tool calls in the `<tool_call>{json}</tool_call>` markers JS parses.
+    let text: String
+    /// The thought text: LiteRT-LM 0.19 parses a bundle's reasoning channel out of the reply, into
+    /// `{"role":"assistant","channels":{"thought":…},"reasoning_content":…}`.
+    let thought: String
 
-    init(
-        inputTurns: [Message],
-        epoch: Int,
-        conversation: OpaquePointer,
-        engineMark: HybridLiteRTLM.EngineTurnMark?,
-        startTime: Date,
-        onToken: @escaping (_ token: String, _ done: Bool) -> Void,
-        promise: Promise<String>,
-        parent: HybridLiteRTLM,
-        cleanup: @escaping () -> Void
-    ) {
-        self.inputTurns = inputTurns
-        self.epoch = epoch
-        self.conversation = conversation
-        self.engineMark = engineMark
-        self.startTime = startTime
+    init(json: String) {
+        let message = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any] ?? [:]
+        var text = message["content"] as? String ?? ""
+        for part in message["content"] as? [[String: Any]] ?? [] where part["type"] as? String == "text" {
+            text += part["text"] as? String ?? ""
+        }
+        // {"role":"assistant","tool_calls":[{"type":"function","function":{"name":…,"arguments":{…}}}]}:
+        // read from the message's own text, so the arguments keep the model's order.
+        if message["tool_calls"] != nil, let calls = JSONText.member("tool_calls", of: json).flatMap(JSONText.elements(of:)) {
+            text += calls.map(HybridLiteRTLM.toolCallMarker).joined()
+        }
+        self.text = text
+        thought = message["reasoning_content"] as? String ?? ""
+    }
+}
+
+/// Passes a streamed reply to `onToken` as it comes, and holds it for `wait()`.
+///
+/// The engine calls this on its own threads, at times with one of its locks
+/// held, so nothing here may take a lock or call the engine.
+final class ReplyStream {
+    private let onToken: (_ token: String, _ done: Bool) -> Void
+    private let ended = DispatchSemaphore(value: 0)
+    private(set) var text = ""
+    private(set) var firstTokenTime: Date?
+    private(set) var endTime = Date()
+    private var failure: LiteRTLMNativeError?
+
+    init(onToken: @escaping (_ token: String, _ done: Bool) -> Void) {
         self.onToken = onToken
-        self.promise = promise
-        self.parent = parent
-        self.cleanup = cleanup
+    }
+
+    /// The engine's callback, with the stream as its data. A chunk and its strings last for the call only.
+    static let callback: LiteRtLmStreamCallback = { data, chunk in
+        guard let data = data, let chunk = chunk else { return }
+        let stream = Unmanaged<ReplyStream>.fromOpaque(data).takeUnretainedValue()
+        var message: UnsafePointer<CChar>?, error: UnsafePointer<CChar>?, isFinal = false
+        // These fail only without a chunk.
+        litert_lm_stream_chunk_get_text(chunk, &message)
+        litert_lm_stream_chunk_get_error(chunk, &error)
+        litert_lm_stream_chunk_is_final(chunk, &isFinal)
+        if let message = message { stream.receive(EngineMessage(json: String(cString: message))) }
+        if isFinal { stream.end(error.map { .fromStatusMessage(.execute, String(cString: $0)) }) }
+    }
+
+    func receive(_ message: EngineMessage) {
+        // Thought text goes to JS only: it isn't part of the reply.
+        if !message.thought.isEmpty { onToken(HybridLiteRTLM.thinkingMarker(message.thought), false) }
+        // A reply starts at its first character that isn't whitespace.
+        let piece = text.isEmpty
+            ? String(message.text.drop { $0.unicodeScalars.allSatisfy(CharacterSet.whitespacesAndNewlines.contains) })
+            : message.text
+        guard !piece.isEmpty else { return }
+        if firstTokenTime == nil { firstTokenTime = Date() }
+        text += piece
+        onToken(piece, false)
+    }
+
+    func end(_ failure: LiteRTLMNativeError? = nil) {
+        self.failure = failure
+        endTime = Date()
+        ended.signal()
+    }
+
+    /// Returns once the stream has ended. Throws what it failed with.
+    func wait() throws {
+        ended.wait()
+        if let failure = failure { throw failure }
     }
 }
 
 extension HybridLiteRTLM {
-
-    func runExecuteStreaming(
-        conversation: OpaquePointer,
-        msgJson: String,
-        inputTurns: [Message],
-        epoch: Int,
-        onToken: @escaping (_ token: String, _ done: Bool) -> Void,
-        promise: Promise<String>,
-        cleanup: @escaping () -> Void,
-        options: ExecuteOptions? = nil
-    ) {
-        // Per-message optional args must outlive the async stream — freed in
-        // the context's cleanup, which runs exactly once on completion/error.
-        let optionalArgs: OpaquePointer?
-        do { optionalArgs = try makeOptionalArgs(options) } catch {
-            cleanup()
-            promise.reject(withError: error)
-            return
-        }
-        let fullCleanup = {
-            cleanup()
-            if let optionalArgs = optionalArgs {
-                litert_lm_conversation_optional_args_delete(optionalArgs)
-            }
-        }
-        // exactStats: the engine's turns so far; this message's are the next ones.
-        if exactStats { awaitEngineRefill(conversation) }
-        let mark = exactStats ? Self.engineTurnMark(conversation) : nil
-        let ctx = ExecuteStreamContext(
-            inputTurns: inputTurns, epoch: epoch,
-            conversation: conversation, engineMark: mark, startTime: Date(),
-            onToken: onToken, promise: promise, parent: self,
-            cleanup: fullCleanup
-        )
-        let ptr = Unmanaged.passRetained(ctx).toOpaque()
-
-        // v0.15: the callback receives an opaque LiteRtLmStreamChunk; text,
-        // finality, and errors are read through accessors. The chunk (and any
-        // string it returns) is only valid for the duration of the call. It
-        // runs on the engine's thread and must not call into the engine or
-        // this conversation (c/engine.h "Threading model"): work that does
-        // moves to `queue`.
-        let cb: LiteRtLmStreamCallback = { ptr, chunk in
-            guard let ptr = ptr, let chunk = chunk else { return }
-            let ctx = Unmanaged<ExecuteStreamContext>.fromOpaque(ptr).takeUnretainedValue()
-            ctx.parent.handleExecuteStreamChunk(chunk, ctx: ctx, streamPtr: ptr)
-        }
-
-        streamStarted()
-        do {
-            try LiteRTLMNativeError.check(.execute, "Failed to start streaming") {
-                litert_lm_conversation_send_message_stream(conversation, msgJson, nil, optionalArgs, cb, ptr)
-            }
-        } catch {
-            Unmanaged<ExecuteStreamContext>.fromOpaque(ptr).release()
-            fullCleanup()
-            streamEnded()
-            promise.reject(withError: error)
-            return
-        }
-
-        // singleThreadedExecution: queued work runs only while a caller drives
-        // it (c/conversation.h, LiteRT-LM 0.19), so drive this stream here, on
-        // `queue` — never the JS thread. Its callbacks run inside this call.
-        if singleThreadedExecution {
-            do {
-                try LiteRTLMNativeError.check(.execute, "Failed to run the stream (singleThreadedExecution)") {
-                    litert_lm_conversation_wait_until_done(conversation)
-                }
-            } catch {
-                // The stream reports its own failure through its last chunk.
-                NSLog("[LiteRTLM] %@", "\(error)")
-            }
-        }
-    }
-
-    /// One chunk, on the engine's thread (or inside wait_until_done on `queue`).
-    func handleExecuteStreamChunk(_ chunk: OpaquePointer, ctx: ExecuteStreamContext, streamPtr: UnsafeMutableRawPointer) {
-        // C API 1.0: every accessor returns a status. They fail only for a
-        // NULL argument, which never reaches here; if one ever does, the
-        // stream still ends at its last chunk, never earlier: freeing the
-        // context sooner would free it under the callbacks still to come.
-        func read<T>(_ what: String, _ initial: T, _ call: (UnsafeMutablePointer<T>) -> LiteRtLmStatusCode) -> T {
-            do {
-                return try LiteRTLMNativeError.read(.execute, "Failed to read a stream chunk's \(what)", initial, call)
-            } catch let error as LiteRTLMNativeError {
-                if ctx.readFailure == nil { ctx.readFailure = error }
-                return initial
-            } catch {
-                return initial
-            }
-        }
-
-        if let errorMsg = read("error", nil, { litert_lm_stream_chunk_get_error(chunk, $0) }) {
-            // Stream errors arrive as text on the engine's thread — classify
-            // from the absl::Status prefix ("RESOURCE_EXHAUSTED: …") if any.
-            let msg = String(cString: errorMsg)
-            failExecuteStream(ctx: ctx, streamPtr: streamPtr,
-                              error: LiteRTLMNativeError.fromStatusMessage(.execute, msg), text: msg)
-            return
-        }
-
-        if read("finality", false, { litert_lm_stream_chunk_is_final(chunk, $0) }) {
-            if let failure = ctx.readFailure {
-                failExecuteStream(ctx: ctx, streamPtr: streamPtr, error: failure, text: failure.message)
-            } else {
-                finalizeExecuteStream(ctx: ctx, streamPtr: streamPtr)
-            }
-            return
-        }
-
-        if let text = read("text", nil, { litert_lm_stream_chunk_get_text(chunk, $0) }) {
-            emitExecuteStreamChunk(ctx: ctx, chunk: text)
-        }
-    }
-
-    /// End a stream with an error: its last callback.
-    private func failExecuteStream(
-        ctx: ExecuteStreamContext, streamPtr: UnsafeMutableRawPointer, error: LiteRTLMNativeError, text: String
-    ) {
-        // A cancel (close/unload/reset mid-stream) is a deliberate stop,
-        // not a failure to show: end the stream without error text. The
-        // promise still rejects with CANCELLED.
-        ctx.onToken(error.status == "CANCELLED" ? "" : "Error: \(text)", true)
-        ctx.promise.reject(withError: error)
-        // The message options are the engine's: free them on `queue`.
-        queue.async { ctx.cleanup() }
-        Unmanaged<ExecuteStreamContext>.fromOpaque(streamPtr).release()
-        streamEnded()
-    }
-
-    func finalizeExecuteStream(ctx: ExecuteStreamContext, streamPtr: UnsafeMutableRawPointer) {
-        sendReplyText(ctx.pending, ctx)
-        let reply = ctx.reply.trimmingCharacters(in: .whitespacesAndNewlines)
-
-        let endTime = Date()
-        // The last callback ends the stream. The engine can still have a refill pending.
-        streamEnded()
-        // The engine's numbers (exactStats) are read on `queue`, never here:
-        // this callback must not call into the conversation. A message sent
-        // during this stream can commit first; the mark keeps this message's
-        // own turns apart from its.
-        queue.async {
-            if self.withSnapshot({ $0.epoch }) == ctx.epoch {
-                self.awaitEngineRefill(ctx.conversation)
-            }
-            self.commitExecuteTurn(
-                epoch: ctx.epoch,
-                inputTurns: ctx.inputTurns,
-                modelResponse: reply,
-                startTime: ctx.startTime,
-                endTime: endTime,
-                // No text reached the callback (all of the budget went to
-                // thinking, say): no first token, so 0, as on Android.
-                firstTokenTime: ctx.firstTokenTime ?? ctx.startTime,
-                engineMark: ctx.engineMark,
-                conversation: ctx.conversation
-            )
-            ctx.onToken("", true)
-            ctx.cleanup()
-            ctx.promise.resolve(withResult: reply)
-            Unmanaged<ExecuteStreamContext>.fromOpaque(streamPtr).release()
-        }
-    }
-
-    func emitExecuteStreamChunk(ctx: ExecuteStreamContext, chunk: UnsafePointer<CChar>) {
-        let token = String(cString: chunk)
-        let isMessage = token.hasPrefix("{") && token.contains("\"role\"")
-        // Thought text goes to JS only: it isn't part of the reply.
-        if isMessage {
-            let thought = extractThoughtFromResponse(token)
-            if !thought.isEmpty { ctx.onToken(Self.thinkingMarker(thought), false) }
-        }
-        ctx.pending += isMessage ? extractTextFromResponse(token) : token
-        let end = incompleteControlToken(in: ctx.pending) ?? ctx.pending.endIndex
-        sendReplyText(String(ctx.pending[..<end]), ctx)
-        ctx.pending = String(ctx.pending[end...])
-    }
-
-    /// Send the next piece of the reply, without control tokens or the
-    /// whitespace a reply starts with.
-    private func sendReplyText(_ piece: String, _ ctx: ExecuteStreamContext) {
-        var text = stripControlTokens(piece)
-        if ctx.reply.isEmpty { text = text.trimmingLeadingCharacters(in: .whitespacesAndNewlines) }
-        guard !text.isEmpty else { return }
-        if ctx.firstTokenTime == nil { ctx.firstTokenTime = Date() }
-        ctx.reply += text
-        ctx.onToken(text, false)
-    }
-}
-
-private extension String {
-    func trimmingLeadingCharacters(in characterSet: CharacterSet) -> String {
-        guard let index = firstIndex(where: { char in
-            !char.unicodeScalars.allSatisfy { characterSet.contains($0) }
-        }) else {
-            return ""
-        }
-        return String(self[index...])
+    /// Thought text in the marker pair JS turns into `thinking` events
+    /// (NATIVE_THINKING_CHANNEL in src/core/streamEvents.ts; mirrors Android).
+    static func thinkingMarker(_ text: String) -> String {
+        "<litertlm:thinking>\(text)</litertlm:thinking>"
     }
 }

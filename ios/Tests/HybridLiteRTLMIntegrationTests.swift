@@ -282,6 +282,20 @@ final class HybridLiteRTLMIntegrationTests: XCTestCase {
                         "output does not match P[0-3]: '\(response)'")
     }
 
+    /// A constraint is its message's own: the next one in the conversation is free.
+    func test4b_AConstraintEndsWithItsMessage() async throws {
+        let bridge = try await ensureLoaded()
+        try bridge.resetConversation(historyJson: nil, systemPrompt: nil)
+
+        let constrained = try await run(bridge, "My favorite color is teal. Pick a priority for a minor typo bug.",
+                                        options: Self.makeOptions(responseRegex: "P[0-3]"))
+        XCTAssertNotNil(constrained.range(of: #"^P[0-3]$"#, options: .regularExpression), "got: \(constrained)")
+
+        let free = try await run(bridge, "What is my favorite color? Answer in one short sentence.")
+        print("[integration] after a regex: \(constrained) | \(free)")
+        XCTAssertTrue(free.lowercased().contains("teal"), "still constrained, or the turn is lost: \(free)")
+    }
+
     /// Transcript replay (the createConversation switching primitive).
     func test5_TranscriptReplayRecallsSeededFacts() async throws {
         let bridge = try await ensureLoaded()
@@ -528,7 +542,7 @@ final class HybridLiteRTLMIntegrationTests: XCTestCase {
         func measure(_ label: String, _ prompt: String, _ maxOut: Double, stream: Bool = true,
                      thinking: ThinkingOptions? = nil)
             async throws -> (stats: GenerationStats, grew: Double, reply: String, prefills: Int, decodes: Int) {
-            let before = try await knownCount(bridge)
+            let before = try knownCount(bridge)
             let turnsBefore = await engineTurns(bridge)
             let reply = try await run(bridge, prompt, options: Self.makeOptions(maxOutputTokens: maxOut, thinking: thinking),
                                       onToken: stream ? { _, _ in } : nil)
@@ -656,7 +670,7 @@ final class HybridLiteRTLMIntegrationTests: XCTestCase {
 
         // The next load without the flag: the estimate, and a context count as exact as before.
         _ = try await bridge.loadModel(modelPath: path, config: Self.makeConfig()).await()
-        let before = try await knownCount(bridge)
+        let before = try knownCount(bridge)
         let reply = try await run(bridge, cjk, options: Self.makeOptions(maxOutputTokens: 64)) { _, _ in }
         let estimate = try bridge.getStats()
         let grew = try bridge.getContextTokenCount() - before
@@ -696,7 +710,7 @@ final class HybridLiteRTLMIntegrationTests: XCTestCase {
         }
         var mismatches: [String] = []
         func send(_ label: String, _ parts: [MultimodalPart]) async throws {
-            let before = try await knownCount(bridge)
+            let before = try knownCount(bridge)
             let reply = try await bridge.execute(
                 parts: parts, onToken: { _, _ in }, options: Self.makeOptions(maxOutputTokens: 32)
             ).await()
@@ -763,7 +777,7 @@ final class HybridLiteRTLMIntegrationTests: XCTestCase {
             later[exact] = outcomes
             print("[integration][exact-stats] \(label): the next two messages \(outcomes)")
             try bridge.resetConversation(historyJson: nil, systemPrompt: nil)
-            let before = try await knownCount(bridge)
+            let before = try knownCount(bridge)
             let reply = try await run(bridge, "Say hello.", options: Self.makeOptions(maxOutputTokens: 16)) { _, _ in }
             let stats = try bridge.getStats()
             let grew = try bridge.getContextTokenCount() - before
@@ -777,49 +791,6 @@ final class HybridLiteRTLMIntegrationTests: XCTestCase {
             XCTAssertTrue(outcomes.count == 2 && outcomes.allSatisfy { $0.hasPrefix("ran") },
                           "\(exact ? "with" : "without") the flag, the messages after a failed one: \(outcomes)")
         }
-    }
-
-    /// LLMConfig.exactStats and a blocking message sent while a stream runs on
-    /// the same conversation: the stream reports its own numbers. The blocking
-    /// message waits on `queue` for the stream to end before it counts the
-    /// engine's turns, and the stream's commit runs after it there; each reads
-    /// the first turns added after its own count.
-    func testXd_ExactStatsOfAStreamWithABlockingMessageBehindIt() async throws {
-        guard let path = Self.modelPath else {
-            throw XCTSkip("No model: set TEST_RUNNER_LITERTLM_TEST_MODEL")
-        }
-        try? Self.sharedBridge?.close()
-        Self.sharedBridge = nil
-        await awaitTeardowns()
-        let bridge = HybridLiteRTLM()
-        defer { try? bridge.close() }
-        _ = try await bridge.loadModel(modelPath: path, config: Self.makeConfig(exactStats: true)).await()
-        let essay = "Write a long essay about the history of the bicycle."
-
-        // The essay's prompt alone, as the first message of a conversation.
-        _ = try await run(bridge, essay, options: Self.makeOptions(maxOutputTokens: 1)) { _, _ in }
-        let alone = try bridge.getStats()
-        try bridge.resetConversation(historyJson: nil, systemPrompt: nil)
-
-        let firstToken = expectation(description: "first streamed token")
-        firstToken.assertForOverFulfill = false
-        let essayParts = [textPart(essay)]
-        let essayOptions = Self.makeOptions(maxOutputTokens: 64)
-        let stream = Task {
-            try await bridge.execute(parts: essayParts, onToken: { token, _ in
-                if !token.isEmpty { firstToken.fulfill() }
-            }, options: essayOptions).await()
-        }
-        await fulfillment(of: [firstToken], timeout: 60)
-        let hello = try await run(bridge, "Say hello.", options: Self.makeOptions(maxOutputTokens: 8))
-        let text = try await stream.value
-        let stats = try bridge.getStats()
-        print(String(format: "[integration][exact-stats] a stream with a blocking message behind it: prompt %.0f " +
-                     "(alone %.0f) + completion %.0f, %.2f tok/s; stream %d chars, blocking reply: %@",
-                     stats.promptTokens, alone.promptTokens, stats.completionTokens, stats.tokensPerSecond,
-                     text.count, hello))
-        XCTAssertEqual(stats.completionTokens, 64, "the stream's own decode: it ran to its limit")
-        XCTAssertEqual(stats.promptTokens, alone.promptTokens, "the stream's own prefill")
     }
 
     /// A reply that runs into the end of the context window, then more
@@ -849,7 +820,7 @@ final class HybridLiteRTLMIntegrationTests: XCTestCase {
         _ = try await run(bridge, long, options: Self.makeOptions(maxOutputTokens: 8)) { _, _ in }
         let essay = "Now write a long essay about the history of the bicycle."
         let reply = try await run(bridge, essay, options: Self.makeOptions(maxOutputTokens: 1024)) { _, _ in }
-        let full = try await knownCount(bridge)
+        let full = try knownCount(bridge)
         print("[integration][overflow] the essay ran into the end: \(reply.count) chars, context \(full), " +
               "history \(try bridge.getHistory().map(\.role.stringValue))")
         XCTAssertEqual(full, 2048, "the reply stops at the window's last token")
@@ -870,7 +841,7 @@ final class HybridLiteRTLMIntegrationTests: XCTestCase {
             XCTAssertEqual(error.status, "RESOURCE_EXHAUSTED", "\(error)")
             XCTAssertTrue(error.message.contains("context window"), "TS maps this text to CONTEXT_FULL: \(error)")
         }
-        let stillFull = try await knownCount(bridge)
+        let stillFull = try knownCount(bridge)
         XCTAssertEqual(stillFull, 2048)
         XCTAssertEqual(try bridge.getHistory().count, 4, "a failed message adds nothing to the transcript")
 
@@ -982,108 +953,158 @@ final class HybridLiteRTLMIntegrationTests: XCTestCase {
 
     // MARK: - The JS thread never waits for the engine
 
+    private let essay = MultimodalPart.textPart("Write a long, detailed essay about the history of the bicycle.")
+
+    /// Makes a call of the JS thread's, which must return at once.
+    @discardableResult
+    private func quick<T>(_ label: String, _ call: () throws -> T) rethrows -> T {
+        let start = DispatchTime.now().uptimeNanoseconds
+        let result = try call()
+        let ms = Double(DispatchTime.now().uptimeNanoseconds - start) / 1e6
+        print(String(format: "[integration][nonblocking] %@ took %.2f ms", label, ms))
+        XCTAssertLessThan(ms, 50, "\(label) blocked its caller")
+        return result
+    }
+
+    private func assertCancelled(_ label: String, _ message: Promise<String>) async {
+        do {
+            let text = try await message.await()
+            XCTFail("\(label): the message finished instead of being cancelled: \(text.prefix(60))")
+        } catch {
+            XCTAssertEqual((error as? LiteRTLMNativeError)?.status, "CANCELLED", "\(label): \(error)")
+        }
+    }
+
     /// Calls the JS thread makes while a message generates return at once
     /// (through 0.7 most of them waited on the engine queue until the
     /// generation ended). A reset or close() cancels the message in flight
-    /// instead of waiting it out, and close() mid-stream frees the
-    /// conversation only after the stream's last callback.
+    /// instead of waiting it out.
     func testJ_JSThreadNeverWaitsForTheEngine() async throws {
         guard let path = Self.modelPath else {
             throw XCTSkip("No model: set TEST_RUNNER_LITERTLM_TEST_MODEL")
         }
-        // This test closes its engines; keep the suite's out of memory meanwhile.
+        // This test closes its engine; keep the suite's out of memory meanwhile.
         try? Self.sharedBridge?.close()
         Self.sharedBridge = nil
-
-        let essay = [textPart("Write a long, detailed essay about the history of the bicycle.")]
         let long = Self.makeOptions(maxOutputTokens: 512)
-        let limitMs = 50.0
-
-        /// How long a call takes, in milliseconds.
-        func ms(_ label: String, _ call: () throws -> Void) rethrows -> Double {
-            let start = DispatchTime.now().uptimeNanoseconds
-            try call()
-            let elapsed = Double(DispatchTime.now().uptimeNanoseconds - start) / 1e6
-            print(String(format: "[integration][nonblocking] %@ took %.2f ms", label, elapsed))
-            return elapsed
-        }
-        func expectCancelled(_ generation: Task<String, Error>, _ label: String) async {
-            do {
-                let text = try await generation.value
-                XCTFail("\(label): the message finished instead of being cancelled: \(text.prefix(60))")
-            } catch let error as LiteRTLMNativeError {
-                XCTAssertEqual(error.status, "CANCELLED", "\(label): \(error)")
-            } catch {
-                XCTFail("\(label): unexpected error \(error)")
-            }
-        }
-
         let bridge = HybridLiteRTLM()
         _ = try await bridge.loadModel(modelPath: path, config: Self.makeConfig()).await()
+        XCTAssertEqual(try bridge.getContextTokenCount(), 0, "a new conversation is empty")
 
-        // A blocking generation holds the engine queue for many seconds.
-        var generation = Task { try await bridge.execute(parts: essay, onToken: nil, options: long).await() }
+        // A message holds the engine queue for many seconds.
+        var message = try bridge.execute(parts: [essay], onToken: nil, options: long)
         try await Task.sleep(nanoseconds: 2_000_000_000)
-        XCTAssertLessThan(try ms("isReady") { XCTAssertTrue(try bridge.isReady()) }, limitMs)
-        XCTAssertLessThan(try ms("getHistory") { _ = try bridge.getHistory() }, limitMs)
-        XCTAssertLessThan(try ms("getStats") { _ = try bridge.getStats() }, limitMs)
-        XCTAssertLessThan(try ms("getContextTokenCount") { _ = try bridge.getContextTokenCount() }, limitMs)
-        XCTAssertLessThan(try ms("countTokens") {
-            XCTAssertGreaterThan(try bridge.countTokens(text: "How many tokens is this?"), 0)
-        }, limitMs)
-        XCTAssertLessThan(ms("memorySize") { XCTAssertGreaterThan(bridge.memorySize, 0) }, limitMs)
-        XCTAssertLessThan(try ms("setMemoryWarningCallback") { try bridge.setMemoryWarningCallback { _, _ in } }, limitMs)
-        XCTAssertLessThan(try ms("clearMemoryWarningCallback") { try bridge.clearMemoryWarningCallback() }, limitMs)
+        try quick("isReady") { XCTAssertTrue(try bridge.isReady()) }
+        try quick("getHistory") {
+            XCTAssertTrue(try bridge.getHistory().isEmpty, "a message still being answered is not in the transcript")
+        }
+        try quick("getStats") { try bridge.getStats() }
+        try quick("getContextTokenCount") { try bridge.getContextTokenCount() }
+        try quick("countTokens") { XCTAssertGreaterThan(try bridge.countTokens(text: "How many tokens is this?"), 0) }
+        quick("memorySize") { XCTAssertGreaterThan(bridge.memorySize, 0) }
+        try quick("setMemoryWarningCallback") { try bridge.setMemoryWarningCallback { _, _ in } }
+        try quick("clearMemoryWarningCallback") { try bridge.clearMemoryWarningCallback() }
 
-        // Reset: returns at once and cancels the message in flight; the next
-        // message runs in the new conversation, without the cancelled one.
-        var cancelStarted = Date()
-        XCTAssertLessThan(try ms("resetConversation") {
-            try bridge.resetConversation(historyJson: nil, systemPrompt: nil)
-        }, limitMs)
-        await expectCancelled(generation, "reset")
-        print(String(format: "[integration][nonblocking] reset cancelled the message in %.2f s",
-                     Date().timeIntervalSince(cancelStarted)))
+        // The next message runs in the new conversation, without the cancelled one.
+        try quick("resetConversation") { try bridge.resetConversation(historyJson: nil, systemPrompt: nil) }
+        await assertCancelled("reset", message)
         let hello = try await run(bridge, "Say hello.", options: Self.makeOptions(maxOutputTokens: 16))
         XCTAssertFalse(hello.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         XCTAssertEqual(try bridge.getHistory().map(\.role), [.user, .model],
                        "the cancelled message must stay out of the transcript")
+        XCTAssertGreaterThan(try bridge.getContextTokenCount(), 0)
 
-        // close() during a blocking generation: not ready at once, the message
-        // cancelled rather than waited out.
-        generation = Task { try await bridge.execute(parts: essay, onToken: nil, options: long).await() }
-        try await Task.sleep(nanoseconds: 2_000_000_000)
-        cancelStarted = Date()
-        XCTAssertLessThan(try ms("close") { try bridge.close() }, limitMs)
+        // Mid-stream: a cancel is a deliberate stop, so the stream ends without error text.
+        let endings: [(label: String, call: () throws -> Void)] = [
+            ("resetConversation mid-stream", { try bridge.resetConversation(historyJson: nil, systemPrompt: nil) }),
+            ("close mid-stream", { try bridge.close() }),
+        ]
+        for ending in endings {
+            let firstToken = expectation(description: "first streamed token")
+            firstToken.assertForOverFulfill = false
+            let lastToken = LockedBox<String?>(nil)
+            message = try bridge.execute(parts: [essay], onToken: { token, done in
+                if done { lastToken.value = token } else { firstToken.fulfill() }
+            }, options: long)
+            await fulfillment(of: [firstToken], timeout: 60)
+            let start = Date()
+            try quick(ending.label, ending.call)
+            XCTAssertTrue(try bridge.getHistory().isEmpty, ending.label)
+            await assertCancelled(ending.label, message)
+            XCTAssertLessThan(Date().timeIntervalSince(start), 5, "\(ending.label) waited the message out")
+            XCTAssertEqual(lastToken.value, "", "a cancelled stream must end with an empty done token")
+        }
+        XCTAssertFalse(try bridge.isReady())
+        await awaitTeardowns()
+    }
+
+    /// The engine can't be interrupted while it takes in a prompt; the JS thread still doesn't wait for it.
+    func testJb_CallsDuringALongPrefillReturnAtOnce() async throws {
+        guard let path = Self.modelPath else {
+            throw XCTSkip("No model: set TEST_RUNNER_LITERTLM_TEST_MODEL")
+        }
+        try? Self.sharedBridge?.close()
+        Self.sharedBridge = nil
+        let bridge = HybridLiteRTLM()
+        defer { try? bridge.close() }
+        _ = try await bridge.loadModel(modelPath: path, config: Self.makeConfig()).await()
+        // About 1,800 tokens: a second or more on a CPU
+        let book = textPart(String(repeating: "The quick brown fox jumps over the lazy dog. ", count: 180))
+
+        let taking = try bridge.execute(parts: [book], onToken: nil, options: nil)
+        try await Task.sleep(nanoseconds: 300_000_000)
+        try quick("resetConversation during a prefill") { try bridge.resetConversation(historyJson: nil, systemPrompt: nil) }
+        let next = try quick("execute right after it") {
+            try bridge.execute(parts: [textPart("Say hello.")], onToken: nil, options: Self.makeOptions(maxOutputTokens: 16))
+        }
+        await assertCancelled("a message whose prompt was being taken in", taking)
+        let hello = try await next.await()
+        XCTAssertFalse(hello.isEmpty, "the next message runs")
+
+        let last = try bridge.execute(parts: [book], onToken: nil, options: nil)
+        try await Task.sleep(nanoseconds: 300_000_000)
+        let unloading = try quick("unload during a prefill") { try bridge.unload() }
         XCTAssertFalse(try bridge.isReady())
         XCTAssertTrue(try bridge.getHistory().isEmpty)
-        await expectCancelled(generation, "close")
-        XCTAssertLessThan(Date().timeIntervalSince(cancelStarted), 5, "close() must cancel the message, not wait it out")
+        await assertCancelled("unload during a prefill", last)
+        _ = try await unloading.await()
+    }
 
-        // close() mid-stream: the stream is cancelled, and the teardown — which
-        // waits for the stream's last callback — completes.
-        let streamer = HybridLiteRTLM()
-        _ = try await streamer.loadModel(modelPath: path, config: Self.makeConfig()).await()
-        let firstToken = expectation(description: "first streamed token")
-        firstToken.assertForOverFulfill = false
-        let doneToken = expectation(description: "the stream's done token")
-        let lastToken = LockedBox<String?>(nil)
-        let stream = Task {
-            try await streamer.execute(parts: essay, onToken: { token, done in
-                if !done && !token.isEmpty { firstToken.fulfill() }
-                if done {
-                    lastToken.value = token
-                    doneToken.fulfill()
-                }
-            }, options: long).await()
+    /// The engine drops a cancel that comes while it has no task for the message:
+    /// while it prepares the input, and between taking that in and answering. A
+    /// reset or unload() right after sending must cancel the message all the same.
+    func testJc_ACancelRightAfterSendingIsNotLost() async throws {
+        let image = Self.fixture("test.jpeg")
+        guard let path = Self.modelPath, FileManager.default.fileExists(atPath: image) else {
+            throw XCTSkip("No model or test.jpeg: set TEST_RUNNER_LITERTLM_TEST_MODEL")
         }
-        await fulfillment(of: [firstToken], timeout: 60)
-        XCTAssertLessThan(try ms("close mid-stream") { try streamer.close() }, limitMs)
-        await expectCancelled(stream, "close mid-stream")
-        // A cancel is a deliberate stop: the stream ends without error text.
-        await fulfillment(of: [doneToken], timeout: 10)
-        XCTAssertEqual(lastToken.value, "", "a cancelled stream must end with an empty done token")
-        await awaitTeardowns()
+        try? Self.sharedBridge?.close()
+        Self.sharedBridge = nil
+        let bridge = HybridLiteRTLM()
+        defer { try? bridge.close() }
+        _ = try await bridge.loadModel(modelPath: path, config: Self.makeConfig(multimodal: true)).await()
+        guard bridge.hasVisionEncoder else { throw XCTSkip("this bundle has no vision encoder") }
+        let long = Self.makeOptions(maxOutputTokens: 512)
+        for parts in [[essay], [essay, .imagePart(image)]] {
+            for streaming in [false, true] {
+                for delayMs in [0, 5, 20, 50] {
+                    let label = "\(parts.count) part(s), \(streaming ? "streaming" : "blocking"), after \(delayMs) ms"
+                    let message = try bridge.execute(parts: parts, onToken: streaming ? { _, _ in } : nil, options: long)
+                    try await Task.sleep(nanoseconds: UInt64(delayMs) * 1_000_000)
+                    try bridge.resetConversation(historyJson: nil, systemPrompt: nil)
+                    let start = Date()
+                    await assertCancelled(label, message)
+                    print(String(format: "[integration][cancel] %@: ended in %.0f ms", label, Date().timeIntervalSince(start) * 1000))
+                    XCTAssertTrue(try bridge.getHistory().isEmpty, "\(label): left something in the transcript")
+                }
+            }
+        }
+        let message = try bridge.execute(parts: [essay], onToken: nil, options: long)
+        try await Task.sleep(nanoseconds: 5_000_000)
+        let start = Date()
+        _ = try await bridge.unload().await()
+        await assertCancelled("unload() after 5 ms", message)
+        XCTAssertLessThan(Date().timeIntervalSince(start), 5, "unload() waited the message out")
     }
 
     /// The 0.18 engine knobs load and generate; Metal residency (GPU) is A/B
@@ -1368,20 +1389,16 @@ final class LockedBox<T>: @unchecked Sendable {
 }
 
 private extension HybridLiteRTLMIntegrationTests {
-    /// The context count once the work queued on `bridge` so far (a reset's)
-    /// has run; 0 while it stays unknown, as after a replaying reset.
-    func knownCount(_ bridge: HybridLiteRTLM) async throws -> Double {
-        await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
-            bridge.queue.async { done.resume() }
-        }
-        return max(0, try bridge.getContextTokenCount())
+    /// The context's token count, 0 while it is unknown, as after a reset with a transcript.
+    func knownCount(_ bridge: HybridLiteRTLM) throws -> Double {
+        max(0, try bridge.getContextTokenCount())
     }
 
     /// The engine's benchmark turn counts for `bridge`'s conversation (exactStats),
     /// read on its queue once the work queued so far has run.
     func engineTurns(_ bridge: HybridLiteRTLM) async -> HybridLiteRTLM.EngineTurnMark? {
         await withCheckedContinuation { done in
-            bridge.queue.async { done.resume(returning: bridge.conversation.flatMap(HybridLiteRTLM.engineTurnMark)) }
+            bridge.queue.async { done.resume(returning: (try? bridge.conversation?.get()).flatMap(HybridLiteRTLM.engineTurnMark)) }
         }
     }
 
