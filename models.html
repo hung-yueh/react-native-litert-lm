@@ -88,13 +88,13 @@
         <tr>
           <td><code>GEMMA_4_E2B_IT</code></td>
           <td>Gemma 4 E2B — text, image, audio; tools and thinking</td>
-          <td>2.58&nbsp;GB</td>
+          <td>2.48&nbsp;GB</td>
           <td>4&nbsp;GB+</td>
         </tr>
         <tr>
           <td><code>GEMMA_4_E4B_IT</code></td>
           <td>Gemma 4 E4B — higher quality</td>
-          <td>3.65&nbsp;GB</td>
+          <td>3.49&nbsp;GB</td>
           <td>6&nbsp;GB+</td>
         </tr>
         <tr>
@@ -121,19 +121,19 @@
   <div class="code">
     <div class="code-head"><span>typescript</span></div>
     <pre><code>export const GEMMA_4_E2B_IT =
-  "https://huggingface.co/litert-community/gemma-4-E2B-it-litert-lm/resolve/main/gemma-4-E2B-it.litertlm";
+  "https://huggingface.co/litert-community/gemma-4-E2B-it-litert-lm/resolve/ee5aff3ceb300961612fa38b314dd4ff8dfabea0/gemma-4-E2B-it.litertlm";
 
 export const GEMMA_4_E4B_IT =
-  "https://huggingface.co/litert-community/gemma-4-E4B-it-litert-lm/resolve/main/gemma-4-E4B-it.litertlm";
+  "https://huggingface.co/litert-community/gemma-4-E4B-it-litert-lm/resolve/80a37bb066c198b9464c839124b8541c33d5463f/gemma-4-E4B-it.litertlm";
 
 export const LFM2_5_1_2B_INSTRUCT =
-  "https://huggingface.co/litert-community/LFM2.5-1.2B-Instruct/resolve/main/LFM2.5-1.2B-Instruct_int4.litertlm";
+  "https://huggingface.co/litert-community/LFM2.5-1.2B-Instruct/resolve/d23bed4d8871e970d9d4d7de087377a90ecb1b4e/LFM2.5-1.2B-Instruct_int4.litertlm";
 
 export const EMBEDDING_GEMMA_2_TEXT_270M =
-  "https://huggingface.co/litert-community/embeddinggemma-2-text-270m-litert-lm/resolve/main/embeddinggemma-2-text-270m.litertlm";
+  "https://huggingface.co/litert-community/embeddinggemma-2-text-270m-litert-lm/resolve/8c9f652b5233a80313d5c848f3656e492cf0397f/embeddinggemma-2-text-270m.litertlm";
 
 export const EMBEDDING_GEMMA_2_740M =
-  "https://huggingface.co/litert-community/embeddinggemma-2-740m-litert-lm/resolve/main/embeddinggemma-2-740m.litertlm";</code></pre>
+  "https://huggingface.co/litert-community/embeddinggemma-2-740m-litert-lm/resolve/86b903a293f96d042bb92e1b7af333d94114458f/embeddinggemma-2-740m.litertlm";</code></pre>
   </div>
   <div class="note">
     <span class="note-label">Verified for this release</span>
@@ -142,6 +142,16 @@ export const EMBEDDING_GEMMA_2_740M =
       to end on the iOS simulator and an Android emulator for this release.
       The embedding models are covered on
       <a href="embeddings.html#models">Embeddings</a>.
+    </p>
+  </div>
+  <div class="note">
+    <span class="note-label">Storage</span>
+    <p>
+      The first load also writes the engine's caches beside the model, which
+      can take almost as much space again (more than 1&nbsp;GB for Gemma 4
+      E2B). Check that the phone has room for both: the engine ends the app
+      when it can't write them. <code>deleteModel()</code> and
+      <code>ModelRegistry.deleteFile()</code> delete the caches with the model.
     </p>
   </div>
   <div class="note">
@@ -163,7 +173,7 @@ export const EMBEDDING_GEMMA_2_740M =
     <p>
       <code>GEMMA_3N_E2B_IT_INT4</code> and the <code>GEMMA_3N_E2B</code> /
       <code>GEMMA_3N_E4B</code> identifiers were removed in 0.9.0. Use
-      <code>GEMMA_4_E2B_IT</code>: it is smaller (2.58&nbsp;GB) and adds audio,
+      <code>GEMMA_4_E2B_IT</code>: it is smaller (2.48&nbsp;GB) and adds audio,
       tool calling and thinking. A Gemma 3n file already on the device still
       loads: pass its path to <code>loadModel()</code>.
     </p>

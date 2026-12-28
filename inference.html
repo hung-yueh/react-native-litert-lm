@@ -432,6 +432,18 @@ await llm.execute([{ type: 'text', text: 'Pick a priority.' }], undefined, {
       set. For best schema adherence, use <code>temperature: 0</code>.
     </p>
   </div>
+  <div class="note">
+    <span class="note-label">Limits of LiteRT-LM 0.21</span>
+    <p>
+      On LFM2.5, and probably on Qwen and Phi-4 Mini, a regex or an enum value
+      that needs a space can't be matched, and the reply runs on to its token
+      limit. On iOS, <code>enableStructuredOutput</code> also checks the names
+      of tools and their parameters: they must start with a letter or
+      <code>_</code> and hold only letters, digits, <code>_</code>,
+      <code>.</code> and <code>-</code>, or every message rejects with
+      <code>INVALID_INPUT</code>.
+    </p>
+  </div>
 
   <h2 id="generation-controls">Generation controls</h2>
   <p>

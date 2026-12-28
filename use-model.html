@@ -284,9 +284,9 @@ function Chat() {
       <strong><code>generate()</code> before ready throws.</strong> Calling it
       while <code>isReady</code> is false throws
       <code>Error("Model not ready")</code>. On failure it sets
-      <code>error</code> and <code>errorCode</code>, and rethrows. The model
-      stays ready, so show a failed load by <code>!isReady</code> and
-      <code>error</code> together.
+      <code>error</code> and <code>errorCode</code>, and rethrows; a cancelled
+      message only rethrows. The model stays ready, so show a failed load by
+      <code>!isReady</code> and <code>error</code> together.
     </li>
     <li>
       <strong>A failed load</strong> sets <code>error</code> and

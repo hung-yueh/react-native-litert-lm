@@ -214,7 +214,7 @@
           <tr><td>Long-document summarization, up to 32K context</td><td>Knowing when the context will overflow</td><td><code>getMemoryForecast()</code>, <code>getContextTokenCount()</code></td></tr>
           <tr><td>Assistant plus background summarizer in one app</td><td>Two conversations, one engine</td><td><code>createConversation()</code> — one reply at a time, no second 4 GB load</td></tr>
           <tr><td>Semantic search / RAG over app content</td><td>Embeddings without a server</td><td><code>createEmbedder()</code> with EmbeddingGemma 2</td></tr>
-          <tr><td>Battery-sensitive workloads on NPU-equipped devices</td><td>Throughput per watt</td><td><code>backend: 'npu'</code> on Android, with CPU fallback</td></tr>
+          <tr><td>Battery-sensitive workloads on NPU-equipped devices</td><td>Throughput per watt</td><td><code>backend: 'npu'</code> on Android, with a build for the phone's chip</td></tr>
         </tbody>
       </table>
     </div>
@@ -310,8 +310,8 @@ function Chat() {
           <tr><th>Constant</th><th>Model</th><th>Size</th><th>Min RAM</th><th>Modalities</th></tr>
         </thead>
         <tbody>
-          <tr><td><code>GEMMA_4_E2B_IT</code></td><td>Gemma 4 E2B Instruct</td><td>2.58 GB</td><td>4 GB</td><td>Text · Image · Audio · Tools · Thinking</td></tr>
-          <tr><td><code>GEMMA_4_E4B_IT</code></td><td>Gemma 4 E4B Instruct</td><td>3.65 GB</td><td>6 GB</td><td>Text · Image · Audio · Tools · Thinking</td></tr>
+          <tr><td><code>GEMMA_4_E2B_IT</code></td><td>Gemma 4 E2B Instruct</td><td>2.48 GB</td><td>4 GB</td><td>Text · Image · Audio · Tools · Thinking</td></tr>
+          <tr><td><code>GEMMA_4_E4B_IT</code></td><td>Gemma 4 E4B Instruct</td><td>3.49 GB</td><td>6 GB</td><td>Text · Image · Audio · Tools · Thinking</td></tr>
         </tbody>
       </table>
     </div>

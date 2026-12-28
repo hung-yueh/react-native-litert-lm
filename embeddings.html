@@ -493,7 +493,7 @@ const embedder = createEmbedder();
 await embedder.loadModel(EMBEDDING_GEMMA_2_740M);
 
 const options = { normalize: true } as const;
-const photos = await embedder.embedBatch(
+const photos = await embedder.embedBatch( // a few photos; see below for a library
   photoPaths.map((path) =&gt; [{ type: "image" as const, path }]),
   options,
 );
@@ -504,6 +504,11 @@ const matches = topK(query, photos, 5);</code></pre>
     Images and audio need the 740M model; the 270M bundle is text-only.
     <code>visionTokensPerImage</code> (70 or 140 for EmbeddingGemma 2) sets
     how many visual tokens an image gets, at load time or per call.
+  </p>
+  <p>
+    Send a photo library in small groups, about 16 per <code>embedBatch()</code>
+    call: a batch is held in memory whole, and the engine still embeds its
+    photos and recordings one at a time.
   </p>
 
   <h2 id="useembedder">useEmbedder</h2>
