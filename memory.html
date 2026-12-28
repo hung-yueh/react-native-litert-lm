@@ -302,14 +302,12 @@ try {
     <p>
       Token counts are read from the engine on both platforms.
       <code>getMemoryForecast()</code> returns <code>null</code> while the count
-      is unknown: just after <code>resetConversation()</code>, and until the next
-      message completes when the reset replays a transcript, as a
-      <code>createConversation()</code> switch back to a conversation with history
-      does (the engine prefills it with that message), or, on
-      <span class="pill android">Android</span>, gives up waiting for a message it
-      cancelled. The engine prefills the system prompt and tool
-      schemas with the first message, so the count includes them from then on:
-      right after <code>loadModel()</code> or a reset, the forecast leaves them out.
+      is unknown: without a model, and after a reset with a transcript until the
+      next message completes (the engine takes the transcript in with that
+      message). A <code>createConversation()</code> switch back to a conversation
+      with history is such a reset. The engine takes in the system prompt and
+      tool schemas with the first message too, so in a new conversation the
+      forecast leaves them out until then.
     </p>
   </div>
   <div class="code">

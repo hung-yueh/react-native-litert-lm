@@ -112,12 +112,11 @@ const reply = await llm.execute(
   </div>
   <p>
     A message that doesn't fit in what is left of the context rejects with
-    <code>CONTEXT_FULL</code>. Through LiteRT-LM 0.20.1 the engine then failed
-    every later message on that conversation at once
-    (<code>Task failed with state: 7</code>), so after any message the engine
-    fails, the conversation's next message first replays its answered turns
-    into a fresh engine conversation. That costs one re-prefill, and you don't
-    have to call <a href="#resetconversation"><code>resetConversation()</code></a>.
+    <code>CONTEXT_FULL</code>, and a shorter one can follow. After most other
+    failures the engine also fails every later message of that conversation
+    (<code>Task failed with state: 7</code>), so its next message first replays
+    the completed turns into a fresh one. That costs one re-prefill, and you
+    don't have to call <a href="#resetconversation"><code>resetConversation()</code></a>.
   </p>
 
   <h2 id="multimodalpart">MultimodalPart</h2>
@@ -630,19 +629,17 @@ export function createStreamEventParser(
   <div class="sig">getContextTokenCount(): number</div>
   <p>
     Number of tokens currently held in the conversation KV cache (prompt +
-    history + generated tokens), read from the engine. Returns
-    <code>-1</code> while unknown: no model loaded, just after a reset, and
-    until the next message completes when the reset replays a transcript
-    (the engine prefills it with that message) or, on
-    <span class="pill android">Android</span>, gives up waiting for a
-    message it cancelled. The engine prefills the system prompt and tool
-    schemas with the first message, so the count includes them from then on:
-    right after <code>loadModel()</code> or a reset, it leaves them out.
-    On <span class="pill android">Android</span>, since LiteRT-LM 0.20, the count
-    after a streamed reply with thinking can leave out that reply, which the engine
-    takes in again (without its thought) after the message completes: it lands
-    with the next message. iOS waits for it before recording the count, unless
-    another stream on the same native object is in flight.
+    history + generated tokens), read from the engine as of the last completed
+    message. <code>0</code> after <code>loadModel()</code> or a reset: the
+    engine takes in the system prompt and tool schemas with the first message,
+    and the count includes them from then on. Returns <code>-1</code> while
+    unknown: no model loaded, and after a reset with a transcript until the
+    next message completes (the engine takes the transcript in with that
+    message).
+    On <span class="pill android">Android</span> the count after a streamed
+    reply with thinking can leave out that reply, which the engine takes in
+    again (without its thought) after the message completes: it lands with the
+    next message. iOS waits for it.
     Combine with <code>maxContextTokens</code> to
     warn before the context window (and its memory) runs out — see
     <code>getMemoryForecast()</code> on the

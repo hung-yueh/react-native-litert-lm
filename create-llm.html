@@ -284,7 +284,7 @@ info?.llm?.supportsFunctionCalling;</code></pre>
         </tr>
         <tr>
           <td><code>getContextTokenCount(): number</code></td>
-          <td>Tokens in the conversation KV cache (prompt + history + generated) as of the last completed message. Returns -1 while unknown: no model loaded, just after a reset, and until the next message completes when the reset replays a transcript (the engine prefills it with that message) or, on Android, gives up waiting for a message it cancelled.</td>
+          <td>Tokens in the conversation KV cache (prompt + history + generated) as of the last completed message; 0 in a new conversation. Returns -1 while unknown: no model loaded, and after a reset with a transcript until the next message completes (the engine takes the transcript in with that message).</td>
         </tr>
         <tr>
           <td><code>unload(): Promise&lt;void&gt;</code></td>
@@ -341,13 +341,13 @@ llm.resetConversation(saved);</code></pre>
     <code>getHistory()</code> shows the new transcript at once, and messages
     sent afterwards run in the new conversation. A message sent before the
     reset that is still generating or waiting to run is cancelled: its promise
-    rejects with <code>INFERENCE_CANCELLED</code>. If the new conversation
-    can't be created, a typed <a href="memory.html#errors"><code>LiteRTLMError</code></a>
-    says why: thrown by the reset on Android, and by the next message on iOS,
-    where the reset returns before the engine does the work. A manual reset restarts the
+    rejects with <code>INFERENCE_CANCELLED</code>. The reset returns at once.
+    If the new conversation can't be created, the next message rejects with a
+    typed <a href="memory.html#errors"><code>LiteRTLMError</code></a> that
+    says why. A manual reset restarts the
     default conversation and gives it the live context. Conversations from
     <code>createConversation()</code> are spared: their waiting messages still run, and
-    one that held the context keeps its turns, all but a message the reset cancelled.
+    one that held the context keeps its completed turns.
     For several chats over one engine, prefer
     <a href="#multiple-conversations">createConversation()</a>, which does
     this bookkeeping for you, per-conversation
