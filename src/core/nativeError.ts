@@ -9,8 +9,8 @@
  * reported by `litert_lm_get_last_error_code()` on iOS and `absl::Status`
  * strings on Android) and the optional CODE is a {@link LiteRTLMErrorCode} for
  * failures the wrapper itself detects. The tag survives every bridge hop —
- * Swift's `String(describing:)` and fbjni's `Throwable.toString()` both keep
- * the message intact — so this one parser serves both platforms.
+ * Swift's `String(describing:)` and fbjni's `Throwable.printStackTrace()` both
+ * keep the message intact — so this one parser serves both platforms.
  */
 import { LiteRTLMError, type LiteRTLMErrorCode } from "./errors";
 
@@ -55,6 +55,9 @@ export interface NativeStatus {
 
 const TAG = /\[LiteRTLM:(load|execute|embed|inspect):([A-Z_]+)(?::([A-Z_]+))?\]\s*/;
 
+/** Bridge noise that follows the message: the Java stack trace. */
+const JAVA_STACK = /\n\tat [\s\S]*$/;
+
 /** Bridge noise that precedes the message: Java exception class names. */
 const JAVA_PREFIX = /^(?:[a-z][\w$]*\.)+[A-Z][\w$]*(?:Exception|Error|Throwable):\s*/;
 
@@ -63,13 +66,13 @@ const NSERROR_DESCRIPTION = /^Error Domain=\S+ Code=-?\d+ "([\s\S]*?)"(?: UserIn
 
 /**
  * Strip bridge noise from an untagged native message: the Java exception
- * class prefix fbjni adds, or the NSError dump Swift's `String(describing:)`
- * produces.
+ * class prefix and stack trace fbjni adds, or the NSError dump Swift's
+ * `String(describing:)` produces.
  */
 export function cleanNativeMessage(message: string): string {
   const ns = NSERROR_DESCRIPTION.exec(message);
   if (ns) return ns[1];
-  return message.replace(JAVA_PREFIX, "");
+  return message.replace(JAVA_STACK, "").replace(JAVA_PREFIX, "");
 }
 
 const ERROR_CODES: ReadonlySet<string> = new Set<LiteRTLMErrorCode>([
@@ -201,7 +204,7 @@ function messageOf(e: unknown): string {
  */
 export function toLiteRTLMError(e: unknown, phase: NativePhase): LiteRTLMError {
   if (e instanceof LiteRTLMError) return e;
-  const raw = messageOf(e);
+  const raw = messageOf(e).replace(JAVA_STACK, "");
   const parsed = parseNativeStatus(raw);
   if (parsed) {
     // The tag names what failed: a message also reports the failure of the

@@ -149,6 +149,23 @@ describe("errorCodeForStatus", () => {
 });
 
 describe("toLiteRTLMError", () => {
+  // Android: fbjni 0.7 puts the whole printStackTrace() in the message
+  const STACK =
+    "\n\tat com.margelo.nitro.dev.litert.litertlm.HybridLiteRTLM.load(HybridLiteRTLM.kt:431)" +
+    "\n\tat java.lang.Thread.run(Thread.java:1012)" +
+    "\nCaused by: java.lang.IllegalStateException: inner\n\t... 3 more";
+
+  it.each([
+    ["tagged", "com.margelo.LiteRTLMNativeException: [LiteRTLM:load:INTERNAL] No engine:\nline two", "No engine:\nline two"],
+    ["untagged", "java.lang.RuntimeException: something odd", "something odd"],
+  ])("leaves the Java stack trace out of a %s message", (_name, thrown, message) => {
+    const raw = new Error(thrown + STACK);
+    const e = toLiteRTLMError(raw, "load");
+    expect(e.message).toBe(message);
+    expect(e.nativeStatus?.message ?? message).toBe(message);
+    expect(e.cause).toBe(raw);
+  });
+
   it("builds a typed error with the native status and a clean message", () => {
     const raw = new Error("[LiteRTLM:load:UNIMPLEMENTED] NPU dispatch library not found");
     const e = toLiteRTLMError(raw, "load");
