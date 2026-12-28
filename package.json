@@ -75,9 +75,6 @@
     "check-framework-release": "node scripts/check-framework-release.js",
     "check-package": "node scripts/check-package-contents.js",
     "prepublishOnly": "node scripts/check-framework-release.js",
-    "android": "expo run:android",
-    "android:clean": "cd android && ./gradlew clean",
-    "ios": "expo run:ios",
     "release": "release-it"
   },
   "devDependencies": {
@@ -95,7 +92,6 @@
     "react-test-renderer": "^19.3.1",
     "release-it": "^19.2.4",
     "ts-jest": "^29.4.10",
-    "ts-node": "^10.9.2",
     "typescript": "^5.0.0",
     "typescript-eslint": "^8.64.0"
   },

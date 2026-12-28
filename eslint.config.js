@@ -78,7 +78,6 @@ module.exports = tseslint.config(
       "example/metro.config.js",
       "example/app.config.js",
       "example/withLibraryTestSpecs.js",
-      "example/check-metro.js",
     ],
   },
 );

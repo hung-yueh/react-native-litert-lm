@@ -46,7 +46,7 @@ yarn-error.log*
 ios/Frameworks/
 # Temp download artifact from postinstall / download-ios-frameworks.sh
 .ios-frameworks-tmp.zip
-# Bazel build cache for LiteRT-LM source compilation
+# Local clone of the LiteRT-LM source
 .litert-lm-build/
 *.pte
 *.bin

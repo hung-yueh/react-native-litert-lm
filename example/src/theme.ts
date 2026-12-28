@@ -19,7 +19,6 @@ export const T = {
   error: "#FF453A",
   errorSoft: "rgba(255,69,58,0.14)",
   cyan: "#64D2FF",
-  purple: "#BF5AF2",
   text: "#FFFFFF",
   dim: "#8E8E93", // systemGray — secondary text
   faint: "#48484A", // disabled tint

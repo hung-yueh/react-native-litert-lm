@@ -1,7 +1,5 @@
-import React, { useEffect, useRef } from "react";
+import React from "react";
 import {
-  Animated,
-  Easing,
   StyleSheet,
   Text,
   TouchableOpacity,
@@ -99,28 +97,6 @@ export function ProgressBar({
   );
 }
 
-export function MetricChip({
-  label,
-  value,
-  unit,
-  color,
-}: {
-  label: string;
-  value: string;
-  unit?: string;
-  color: string;
-}) {
-  return (
-    <View style={s.metricChip}>
-      <Text style={s.metricLabel}>{label}</Text>
-      <Text style={[s.metricValue, { color }]}>
-        {value}
-        {unit ? <Text style={s.metricUnit}> {unit}</Text> : null}
-      </Text>
-    </View>
-  );
-}
-
 export function StatRow({
   label,
   value,
@@ -165,57 +141,6 @@ export function Sparkbars({
         />
       ))}
     </View>
-  );
-}
-
-// ─── Motion ──────────────────────────────────────────────────────────────────
-
-/** Soft breathing dot used as the "engine alive" indicator. */
-export function PulseDot({
-  active,
-  color = T.accent,
-  size = 10,
-}: {
-  active: boolean;
-  color?: string;
-  size?: number;
-}) {
-  const anim = useRef(new Animated.Value(0)).current;
-  useEffect(() => {
-    if (active) {
-      const loop = Animated.loop(
-        Animated.sequence([
-          Animated.timing(anim, {
-            toValue: 1,
-            duration: 900,
-            easing: Easing.inOut(Easing.ease),
-            useNativeDriver: true,
-          }),
-          Animated.timing(anim, {
-            toValue: 0,
-            duration: 900,
-            easing: Easing.inOut(Easing.ease),
-            useNativeDriver: true,
-          }),
-        ]),
-      );
-      loop.start();
-      return () => loop.stop();
-    }
-    anim.setValue(0);
-  }, [active, anim]);
-
-  const opacity = anim.interpolate({ inputRange: [0, 1], outputRange: [0.4, 1] });
-  return (
-    <Animated.View
-      style={{
-        width: size,
-        height: size,
-        borderRadius: size / 2,
-        backgroundColor: active ? color : T.faint,
-        opacity: active ? opacity : 1,
-      }}
-    />
   );
 }
 
@@ -267,24 +192,6 @@ const s = StyleSheet.create({
     overflow: "hidden",
     flex: 1,
   },
-  metricChip: {
-    flex: 1,
-    backgroundColor: T.surface,
-    borderRadius: 14,
-    paddingVertical: 10,
-    paddingHorizontal: 12,
-    borderWidth: 1,
-    borderColor: T.border,
-  },
-  metricLabel: {
-    fontSize: 10,
-    color: T.dim,
-    fontWeight: "600",
-    textTransform: "uppercase",
-    letterSpacing: 0.6,
-  },
-  metricValue: { fontSize: 16, fontWeight: "800", fontFamily: MONO, marginTop: 2 },
-  metricUnit: { fontSize: 10, fontWeight: "500", color: T.dim },
   statRow: {
     flexDirection: "row",
     justifyContent: "space-between",

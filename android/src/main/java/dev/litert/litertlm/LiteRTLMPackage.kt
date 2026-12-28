@@ -2,7 +2,7 @@ package dev.litert.litertlm
 
 import android.os.Build
 import android.util.Log
-import com.facebook.react.TurboReactPackage
+import com.facebook.react.BaseReactPackage
 import com.facebook.react.bridge.NativeModule
 import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.module.model.ReactModuleInfo
@@ -11,7 +11,7 @@ import com.facebook.react.module.model.ReactModuleInfoProvider
 
 import com.margelo.nitro.dev.litert.litertlm.LiteRTLMOnLoad
 
-class LiteRTLMPackage : TurboReactPackage() {
+class LiteRTLMPackage : BaseReactPackage() {
     companion object {
         private const val TAG = "LiteRTLMPackage"
 
