@@ -112,9 +112,9 @@ const best = topK(query, index, 3); // [{ index, score }], best first</code></pr
     Both models were verified end to end on the iOS simulator and an Android
     emulator for this release, and both fit on iOS without the
     <a href="getting-started.html#entitlements">Extended Virtual Addressing
-    entitlement</a>. Per-SoC NPU variants of the 740M model live in the same
-    repository; with <code>backend</code> left unset, a per-SoC NPU build runs
-    on its NPU.
+    entitlement</a>. The same repository has NPU builds of the 740M model,
+    each for one chip; they need
+    <a href="configuration.html#npu"><code>backend: "npu"</code></a>.
   </p>
   <div class="note">
     <span class="note-label">One model type per factory</span>
@@ -168,7 +168,7 @@ export type EmbeddingInput = string | MultimodalPart[];</div>
         </tr>
         <tr>
           <td><code>embedBatch(inputs, options?)</code></td>
-          <td>One vector per input, computed in a single engine call. An empty array resolves to <code>[]</code>.</td>
+          <td>One vector per input, computed in a single engine call. One input the engine refuses, such as a text over the <a href="#max-input-length">input length</a>, rejects the whole batch. An empty array resolves to <code>[]</code>.</td>
         </tr>
         <tr>
           <td><code>getModelInfo()</code></td>
@@ -208,7 +208,7 @@ export type EmbeddingInput = string | MultimodalPart[];</div>
   <ul>
     <li><strong>An LLM bundle</strong> rejects with <code>MODEL_TYPE_MISMATCH</code>.</li>
     <li><strong>A bundle that needs a newer engine</strong> rejects with <code>RUNTIME_TOO_OLD</code>.</li>
-    <li><strong>With <code>backend</code> omitted</strong>, the bundle's preferred backend that this device can run is used, so a per-SoC NPU build runs on its NPU. A bundle this device can't run at all rejects with <code>UNSUPPORTED</code>.</li>
+    <li><strong>With <code>backend</code> omitted</strong>, the model runs on the CPU, unless its bundle names another backend that this device has. A bundle that names only backends this device lacks rejects with <code>UNSUPPORTED</code>.</li>
     <li><strong><code>maxInputLength</code></strong> above the encoder's longest compiled input is capped to it, with a console note.</li>
     <li><strong>Memory</strong> gets the same pre-flight estimate as an LLM, with the input length (<code>maxInputLength</code>, 512 when unset) standing in for the context. A <code>'critical'</code> verdict throws a <a href="memory.html#error-classes"><code>MemoryError</code></a> instead of loading; <code>forceLoad: true</code> skips the check.</li>
   </ul>
@@ -229,8 +229,8 @@ export type EmbeddingInput = string | MultimodalPart[];</div>
         <tr>
           <td><code>backend</code></td>
           <td><code>Backend</code></td>
-          <td>the bundle's preference, else <code>'cpu'</code></td>
-          <td>Backend for the text encoder.</td>
+          <td><code>'cpu'</code></td>
+          <td>Backend for the text encoder. Unset: the CPU, unless the bundle names another backend this device has.</td>
         </tr>
         <tr>
           <td><code>visionBackend</code></td>
@@ -247,8 +247,8 @@ export type EmbeddingInput = string | MultimodalPart[];</div>
         <tr>
           <td><code>maxInputLength</code></td>
           <td><code>number</code></td>
-          <td>—</td>
-          <td>Longest input, in tokens, the encoder is prepared for. Picks the smallest compiled signature that fits (EmbeddingGemma 2: 128–8192), so a smaller value means less memory and faster calls. The compiled lengths are in <code>getModelInfo().embedding.inputLengthOptions</code>.</td>
+          <td>the bundle's (EmbeddingGemma 2: 1024)</td>
+          <td>Longest input, in tokens, the encoder is prepared for; a longer one rejects with <code>INVALID_INPUT</code>. Picks the smallest compiled signature that fits (EmbeddingGemma 2: 128–8192), so a smaller value means less memory and faster calls. The compiled lengths are in <code>getModelInfo().embedding.inputLengthOptions</code>.</td>
         </tr>
         <tr>
           <td><code>visionTokensPerImage</code></td>
@@ -281,7 +281,7 @@ export type EmbeddingInput = string | MultimodalPart[];</div>
         <tr>
           <td><code>normalize</code></td>
           <td><code>boolean</code></td>
-          <td>—</td>
+          <td><code>true</code></td>
           <td>Return a unit-length vector, so dot product equals cosine similarity.</td>
         </tr>
         <tr>
@@ -463,7 +463,10 @@ topK(query, index, 5); // 256-dimension vectors on both sides</code></pre>
     The encoder is compiled for a set of input lengths.
     <code>maxInputLength</code> picks the smallest one that fits — less memory,
     faster calls — so set it to the longest input you expect rather than the
-    model's maximum. The loaded bundle lists its options:
+    model's maximum. Left unset, both EmbeddingGemma 2 models take up to 1,024
+    tokens. A longer text rejects with <code>INVALID_INPUT</code>, and in
+    <code>embedBatch()</code> so does the whole batch, so split long documents
+    first. The loaded bundle lists its options:
   </p>
   <div class="code">
     <div class="code-head"><span>typescript</span></div>
@@ -627,8 +630,9 @@ function useNoteSearch() {
     with a stable <code>code</code>: <code>MODEL_TYPE_MISMATCH</code>,
     <code>RUNTIME_TOO_OLD</code> and <code>UNSUPPORTED</code> from the bundle
     checks, <code>MEMORY_ESTIMATE_EXCEEDED</code> from the memory pre-flight,
-    <code>INVALID_INPUT</code> for a bad part (a missing media file, an
-    unreadable buffer), and <code>EMBEDDING_FAILED</code> when the engine
+    <code>INVALID_INPUT</code> for an input the model can't take (a text that
+    is too long, a missing media file, an image for a text-only model), and
+    <code>EMBEDDING_FAILED</code> when the engine
     fails a call. <code>useEmbedder()</code> exposes a failed load's code as
     <code>errorCode</code>.
   </p>

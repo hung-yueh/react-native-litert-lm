@@ -8,16 +8,17 @@ import type {
 
 /** Load-time settings for an embedding model. */
 export interface EmbedderConfig {
-  /** Backend for the text encoder (default: the bundle's preference, else CPU) */
+  /** Backend for the text encoder (default: 'cpu', unless the bundle names another) */
   backend?: Backend;
   /** Backend for the image encoder, if the bundle has one (default: 'cpu', unless the bundle names another) */
   visionBackend?: Backend;
   /** Backend for the audio encoder, if the bundle has one (default: 'cpu', unless the bundle names another) */
   audioBackend?: Backend;
   /**
-   * Longest input, in tokens, the encoder is prepared for. Picks the
-   * smallest compiled signature that fits (EmbeddingGemma 2: 128–8192), so a
-   * smaller value means less memory and faster calls.
+   * Longest input, in tokens, the encoder is prepared for; a longer one rejects
+   * with `INVALID_INPUT`. Picks the smallest compiled signature that fits
+   * (EmbeddingGemma 2: 128–8192), so a smaller value means less memory and
+   * faster calls. Default: the bundle's (EmbeddingGemma 2: 1024).
    */
   maxInputLength?: number;
   /** Visual tokens per image (EmbeddingGemma 2: 70 or 140) */
@@ -30,7 +31,7 @@ export interface EmbedderConfig {
 
 /** Per-call embedding settings. */
 export interface EmbeddingOptions {
-  /** Return a unit-length vector, so dot product equals cosine similarity */
+  /** Return a unit-length vector, so dot product equals cosine similarity (default: true) */
   normalize?: boolean;
   /**
    * Matryoshka truncation: keep only the first N dimensions (EmbeddingGemma 2:

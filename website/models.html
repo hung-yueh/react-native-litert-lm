@@ -183,8 +183,9 @@ export const EMBEDDING_GEMMA_2_740M =
   <div class="note">
     <span class="note-label">Gemma 4</span>
     <p>
-      Gemma 4 models support <strong>thinking mode</strong> (reasoning content
-      arrives in <code>&lt;thinking&gt;…&lt;/thinking&gt;</code> markers),
+      Gemma 4 models support <strong>thinking mode</strong> (reasoning
+      arrives as <code>thinking</code> events from
+      <code>executeWithEvents()</code>),
       <strong>tool calling</strong> (<code>&lt;tool_call&gt;…&lt;/tool_call&gt;</code>
       markers, answered with <a href="inference.html#tool-calling">tool
       results</a>), <strong>audio input</strong>, and are NPU-optimized.
@@ -258,9 +259,9 @@ getDeviceInfo();        // platform, SoC, memory, GPU availability</code></pre>
   dynamicContext: boolean;
   /** Oldest LiteRT-LM runtime that can run the bundle, when declared */
   minRuntimeVersion: string | null;
-  /** Backends the bundle declares per modality, most preferred first (empty = undeclared) */
+  /** Backends per modality, in the engine's order: those the bundle names, or the CPU and the GPU when it names none */
   backends: Record&lt;Modality, Backend[]&gt;;
-  /** NPU targets, for modalities compiled for a specific NPU */
+  /** NPU targets, for modalities whose metadata names a chip (published NPU builds don't) */
   npu: Partial&lt;Record&lt;Modality, NpuTarget&gt;&gt;;
   /** Generation capabilities (LLM bundles) */
   llm?: {
@@ -319,17 +320,19 @@ interface BackendRecommendation {
 }
 
 interface RecommendBackendOptions {
-  /** 'speed' (default) follows the bundle's own preference order;
+  /** 'speed' (default) follows the engine's order for the bundle;
    *  'compatibility' puts CPU first whenever the bundle allows it. */
   prefer?: "speed" | "compatibility";
   /** The device to evaluate (default: this one) */
   device?: DeviceInfo;
 }</div>
   <p>
-    Picks the backend for a bundle on this device: the bundle's own
-    preference order (<code>info.backends.text</code>), minus what this
-    device can't run — no GPU driver, an NPU build for another SoC, NPU on
-    iOS. A bundle that declares nothing gets CPU.
+    Picks the backend for a bundle on this device: the engine's order for the
+    bundle (<code>info.backends.text</code>), minus what this device can't
+    run — no GPU driver, NPU on iOS, a bundle that names another chip. The
+    CPU comes first for a bundle that names no backend, which is most of
+    them, so <code>backend</code> is <code>"cpu"</code> there, and
+    <code>candidates</code> tells whether the GPU is an option.
   </p>
   <div class="code">
     <div class="code-head"><span>typescript</span></div>
@@ -377,7 +380,7 @@ await llm.loadModel(path, { backend });</code></pre>
   <ul>
     <li><strong>The wrong kind of bundle</strong> rejects with <code>MODEL_TYPE_MISMATCH</code>: an embedding model in <code>createLLM()</code>, or an LLM in <code>createEmbedder()</code>.</li>
     <li><strong>A bundle that needs a newer engine</strong> rejects with <code>RUNTIME_TOO_OLD</code>: its <code>minRuntimeVersion</code> is compared with <code>LITERT_LM_VERSION</code>, the engine this package ships (<code>"0.21.0"</code>).</li>
-    <li><strong>With <code>backend</code> omitted</strong>, the bundle's preferred backend that this device can run is used (CPU when the bundle declares none). A per-SoC NPU build on another phone rejects with <code>UNSUPPORTED</code>.</li>
+    <li><strong>With <code>backend</code> omitted</strong>, the model runs on the CPU, unless its bundle names another backend that this device has. Published bundles rarely name one: see <a href="configuration.html#default-backend">Default backend</a>.</li>
     <li><strong>Image and audio encoders</strong> load only if the bundle has them. They run on the CPU, whatever <code>backend</code> says, unless the bundle names another backend this device has. <code>multimodal: false</code> keeps an engine text-only.</li>
     <li><strong><code>maxContextTokens</code></strong> is not clamped. Since LiteRT-LM 0.19 a bundle declares its default context (<code>defaultContextTokens</code>; Gemma 4 E2B says 4096), not its maximum. The engine caps a fixed-size graph itself.</li>
     <li><strong><code>enableSpeculativeDecoding</code></strong> or a <code>speculativeDecodingMode</code> of <code>'on'</code> / <code>'adaptive'</code> on a bundle without a drafter loads without it.</li>
@@ -606,15 +609,6 @@ export type ModelId = (typeof Models)[keyof typeof Models];</code></pre>
   sizeBytes: number;
   lastModifiedMs: number;
 }</code></pre>
-  </div>
-  <div class="note">
-    <span class="note-label">Note</span>
-    <p>
-      <code>ModelFile</code> is the return type of
-      <code>listCachedFiles()</code>. It is currently not re-exported from
-      the package root, so infer it from the return value rather than
-      importing it by name.
-    </p>
   </div>
 
   <h2 id="example">Example: manage the cache</h2>

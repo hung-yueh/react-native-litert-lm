@@ -31,7 +31,7 @@ import { NitroModules } from "react-native-nitro-modules";
 export interface MemorySnapshot {
   /** Unix timestamp in milliseconds */
   timestamp: number;
-  /** Native heap allocated bytes (Debug.getNativeHeapAllocatedSize on Android, task_info on iOS) */
+  /** Native heap allocated bytes on Android (Debug.getNativeHeapAllocatedSize); on iOS, the same value as residentBytes */
   nativeHeapBytes: number;
   /** Process resident set size (RSS) in bytes */
   residentBytes: number;

@@ -169,8 +169,8 @@ internal object DeviceFacts {
 }
 
 /**
- * LiteRT-LM's Android GPU backend needs an OpenCL driver, which most Samsung
- * and Qualcomm devices do not expose. Probed once per process.
+ * LiteRT-LM's Android GPU backend needs an OpenCL driver, which not every
+ * phone has. Probed once per process.
  */
 internal object GpuProbe {
     @Volatile

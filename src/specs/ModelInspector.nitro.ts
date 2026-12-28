@@ -21,7 +21,7 @@ export interface NativeModalityInfo {
   modality: Modality;
   /** Whether the bundle accepts this input modality */
   supported: boolean;
-  /** Backends the bundle declares for this modality, most preferred first (empty = undeclared) */
+  /** Backends for this modality in the engine's order (empty: the bundle doesn't have it) */
   backends: Backend[];
   /** NPU vendor the modality was compiled for ("unknown" when not NPU-specific) */
   npuBrand: NpuBrand;

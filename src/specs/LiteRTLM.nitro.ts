@@ -95,17 +95,17 @@ export interface LLMConfig {
    * Primary compute backend for text generation.
    * - 'cpu': CPU inference (always available)
    * - 'gpu': GPU acceleration (Metal on iOS, OpenCL on Android)
-   * - 'npu': NPU (per-SoC bundles on supported devices)
+   * - 'npu': NPU (Android; a bundle compiled for this phone's chip)
    *
-   * When omitted, `loadModel()` uses the bundle's preferred backend that this
-   * device can run (see `recommendBackend()`), else CPU. If the engine can't
-   * be created on the requested backend, it falls back to CPU.
+   * When omitted, the model runs on the CPU, unless its bundle names another
+   * backend that this device has (see `recommendBackend()`). If the engine
+   * can't be created on the requested backend, it falls back to CPU.
    *
    * @remarks
    * Image and audio encoders run on the CPU, unless the bundle names another
    * backend for them that this device has; `multimodal: false` leaves them out.
    *
-   * @default the bundle's preference, else 'cpu'
+   * @default 'cpu', unless the bundle names another
    */
   backend?: Backend;
 
@@ -118,8 +118,8 @@ export interface LLMConfig {
   maxContextTokens?: number;
 
   /**
-   * Maximum number of tokens the model generates per response.
-   * For compiled bundles, must not exceed the bundle's compiled decode-chunk size.
+   * Maximum number of tokens the model generates per response, reasoning
+   * included.
    * Applies on both platforms (LiteRT-LM 0.15+); override per message via
    * `ExecuteOptions.maxOutputTokens`.
    *
@@ -155,9 +155,10 @@ export interface LLMConfig {
 
 
   /**
-   * Whether this is a multimodal model.
-   * When enabled, the engine handles image/audio tokens properly.
-   * If not specified, the system will fall back to filename sniffing.
+   * Whether to load the bundle's image and audio encoders. Unset: every
+   * encoder the bundle declares loads. `false` keeps the engine text-only.
+   * Only for a bundle whose metadata can't be read does the old file-name
+   * guess ("3n"/"gemma3") apply (deprecated).
    */
   multimodal?: boolean;
 
@@ -203,7 +204,8 @@ export interface LLMConfig {
 
   /**
    * Session-default thinking/reasoning controls (Gemma 4, LiteRT-LM 0.15+).
-   * Override per message via `ExecuteOptions.thinking`.
+   * Unset, the bundle's chat template decides (Gemma 4: off). Reasoning counts
+   * toward `maxOutputTokens`. Override per message via `ExecuteOptions.thinking`.
    */
   thinking?: ThinkingOptions;
 
@@ -336,8 +338,9 @@ export interface GpuOptions {
  */
 export interface ThinkingOptions {
   /**
-   * Whether thinking/reasoning generation is enabled.
-   * @default true (engine default)
+   * Whether thinking/reasoning generation is enabled. With `thinking` unset,
+   * the bundle's chat template decides (Gemma 4: off).
+   * @default true, once `thinking` is set
    */
   enabled?: boolean;
 
@@ -355,8 +358,9 @@ export interface ThinkingOptions {
  */
 export interface ExecuteOptions {
   /**
-   * Cap the number of output tokens for this message only, overriding the
-   * session-level `maxOutputTokens`. Both platforms (LiteRT-LM 0.15+).
+   * Cap the number of output tokens, reasoning included, for this message
+   * only, overriding the session-level `maxOutputTokens`. Both platforms
+   * (LiteRT-LM 0.15+).
    */
   maxOutputTokens?: number;
 
@@ -372,7 +376,7 @@ export interface ExecuteOptions {
    * Constrain this response to match a JSON Schema (constrained decoding via
    * LLGuidance, LiteRT-LM 0.15+). Pass the schema as a JSON string, e.g.
    * `JSON.stringify({ type: 'object', properties: { name: { type: 'string' } } })`.
-   * The engine guarantees the output parses against the schema.
+   * The output parses against the schema unless `maxOutputTokens` cuts it off.
    *
    * Requires `enableStructuredOutput: true` in `LLMConfig` at load time.
    * Takes precedence over `responseRegex` when both are set.
@@ -448,7 +452,8 @@ export interface ExecuteOptions {
 /**
  * Severity of an OS memory-pressure notification.
  * - 'moderate': the system is under pressure; consider freeing caches.
- * - 'critical': the app is close to being killed; free memory now.
+ * - 'critical': the app is close to being killed; free memory now. Android
+ *   14–17 (API 34–37) never reports it: check `getMemoryUsage().isLowMemory`.
  */
 export type MemoryWarningLevel = "moderate" | "critical";
 
@@ -530,7 +535,7 @@ export interface GenerationStats {
  * Measured from OS-level APIs, not estimated.
  */
 export interface MemoryUsage {
-  /** Native heap allocated bytes (Debug.getNativeHeapAllocatedSize on Android, malloc_size on iOS) */
+  /** Native heap allocated bytes on Android (Debug.getNativeHeapAllocatedSize); on iOS, the same value as residentBytes */
   nativeHeapBytes: number;
   /** Total process resident set size (RSS) in bytes */
   residentBytes: number;
@@ -555,7 +560,7 @@ export interface MemoryUsage {
  *
  * // Streaming generation
  * await llm.execute([{ type: 'text', text: 'Tell me a story' }], (token, done) => {
- *   process.stdout.write(token);
+ *   appendToUI(token);
  * });
  *
  * llm.close();
@@ -576,6 +581,7 @@ export interface LiteRTLM extends HybridObject<{
    * Send a text message and get the complete response (blocking).
    * @param message User message text.
    * @returns The model's response text.
+   * @deprecated Use `execute()` instead. Removed in 1.0.
    */
   sendMessage(message: string): Promise<string>;
 
@@ -584,6 +590,7 @@ export interface LiteRTLM extends HybridObject<{
    * @param message User message text.
    * @param imagePath Absolute path to an image file.
    * @returns The model's response text.
+   * @deprecated Use `execute()` instead. Removed in 1.0.
    */
   sendMessageWithImage(message: string, imagePath: string): Promise<string>;
 
@@ -593,6 +600,7 @@ export interface LiteRTLM extends HybridObject<{
    * @param message User message text.
    * @param imagePath Absolute path to an image file.
    * @param onToken Callback invoked for each token (token, isDone).
+   * @deprecated Use `execute()` instead. Removed in 1.0.
    */
   sendMessageWithImageAsync(
     message: string,
@@ -619,6 +627,7 @@ export interface LiteRTLM extends HybridObject<{
    * @param message User message text.
    * @param audioPath Absolute path to an audio file (WAV).
    * @returns The model's response text.
+   * @deprecated Use `execute()` instead. Removed in 1.0.
    */
   sendMessageWithAudio(message: string, audioPath: string): Promise<string>;
 
@@ -628,6 +637,7 @@ export interface LiteRTLM extends HybridObject<{
    * @param message User message text.
    * @param audioPath Absolute path to an audio file (WAV).
    * @param onToken Callback invoked for each token (token, isDone).
+   * @deprecated Use `execute()` instead. Removed in 1.0.
    */
   sendMessageWithAudioAsync(
     message: string,
@@ -639,6 +649,7 @@ export interface LiteRTLM extends HybridObject<{
    * Send a unified multimodal message containing text and/or zero-copy binary buffers.
    * @param parts The message content parts (text, image, and/or audio).
    * @returns The model's response text.
+   * @deprecated Use `execute()` instead. Removed in 1.0.
    */
   sendMultimodalMessage(parts: MultimodalPart[]): Promise<string>;
 
@@ -647,6 +658,7 @@ export interface LiteRTLM extends HybridObject<{
    * Tokens are delivered via callback as they are generated.
    * @param message User message text.
    * @param onToken Callback invoked for each token (token, isDone).
+   * @deprecated Use `execute()` instead. Removed in 1.0.
    */
   sendMessageAsync(
     message: string,
@@ -705,7 +717,8 @@ export interface LiteRTLM extends HybridObject<{
   getStats(): GenerationStats;
 
   /**
-   * Count tokens in a text string. Returns -1 if unavailable.
+   * Count tokens in a text string. iOS only: always -1 on Android, whose SDK
+   * has no tokenizer call, and on iOS until a model is loaded.
    */
   countTokens(text: string): number;
 
@@ -746,6 +759,7 @@ export interface LiteRTLM extends HybridObject<{
   /**
    * Register a callback fired when the OS signals memory pressure
    * (`onTrimMemory` on Android, dispatch memory-pressure source on iOS).
+   * Android 14–17 never reports `'critical'` (see {@link MemoryWarningLevel}).
    * Only one callback is active at a time; registering replaces the previous one.
    */
   setMemoryWarningCallback(
@@ -769,7 +783,7 @@ export interface LiteRTLM extends HybridObject<{
    * @param onToken Optional streaming callback - invoked per token with (token, isDone).
    *   The last call has isDone true. A stream that fails ends with an `Error: …`
    *   token; one that's cancelled (reset, unload, close) ends with an empty one.
-   * @param options Optional per-message options (maxOutputTokens, visualTokenBudget)
+   * @param options Optional per-message options (see {@link ExecuteOptions})
    * @returns Promise resolving to the full response string. It rejects with
    *   `INFERENCE_CANCELLED` if `resetConversation()`, `loadModel()`,
    *   `unload()` or `close()` is called before the message finishes.

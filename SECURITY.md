@@ -6,10 +6,10 @@ This document outlines the security practices, vulnerability reporting process, 
 
 We actively support and patch the current minor release branch.
 
-| Version  | Supported |
-| -------- | --------- |
-| >= 0.4.x | ✅ Yes    |
-| < 0.4.x  | ❌ No     |
+| Version              | Supported |
+| -------------------- | --------- |
+| Latest minor release | ✅ Yes    |
+| Older                | ❌ No     |
 
 Please upgrade to the latest stable release to ensure you have all security patches, path traversal fixes, and performance updates.
 

@@ -203,7 +203,7 @@ function Chat() {
         <tr>
           <td><code>modelInfo</code></td>
           <td><code>ModelInfo | null</code></td>
-          <td>What the loaded bundle declares about itself — modalities, context limit, backends, thinking and tool support, sampler defaults (<a href="models.html#modelinfo"><code>ModelInfo</code></a>). <code>null</code> until loaded, or when the bundle's metadata could not be read.</td>
+          <td>What the loaded bundle declares about itself — modalities, default context, backends, thinking and tool support, sampler defaults (<a href="models.html#modelinfo"><code>ModelInfo</code></a>). <code>null</code> until loaded, or when the bundle's metadata could not be read.</td>
         </tr>
         <tr>
           <td><code>generate</code></td>
@@ -253,7 +253,7 @@ function Chat() {
         <tr>
           <td><code>memoryWarning</code></td>
           <td><code>MemoryWarningLevel | null</code></td>
-          <td>Last OS memory-pressure warning (<code>'moderate'</code> or <code>'critical'</code>) received while the hook was mounted, or <code>null</code>. Reset on each successful load.</td>
+          <td>Last OS memory-pressure warning (<code>'moderate'</code> or <code>'critical'</code>) received while the hook was mounted, or <code>null</code>. Reset on each successful load. Android 14–17 never reports <code>'critical'</code>: check <code>model.getMemoryUsage().isLowMemory</code> there.</td>
         </tr>
       </tbody>
     </table>
@@ -332,7 +332,7 @@ function Chat() {
   &lt;/Banner&gt;
 )}
 
-// OS memory pressure (reset on each successful load):
+// OS memory pressure (reset on each successful load; never "critical" on Android 14–17):
 {memoryWarning === "critical" &amp;&amp; (
   &lt;Banner&gt;Device memory is critically low.&lt;/Banner&gt;
 )}</code></pre>

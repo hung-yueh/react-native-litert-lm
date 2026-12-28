@@ -79,8 +79,8 @@
         <tr>
           <td><code>backend</code></td>
           <td><code>Backend</code></td>
-          <td>the bundle's preference</td>
-          <td>Primary compute backend for text generation. Omitted: the bundle's preferred backend that this device can run, else CPU — see <a href="#default-backend">Default backend</a>. Falls back to CPU automatically if the requested backend fails to start. Image and audio encoders run on the CPU (see <code>multimodal</code>).</td>
+          <td><code>'cpu'</code></td>
+          <td>Primary compute backend for text generation. Omitted: the CPU, unless the bundle names another backend this device has — see <a href="#default-backend">Default backend</a>. Falls back to CPU automatically if the requested backend fails to start. Image and audio encoders run on the CPU (see <code>multimodal</code>).</td>
         </tr>
         <tr>
           <td><code>maxContextTokens</code></td>
@@ -92,7 +92,7 @@
           <td><code>maxOutputTokens</code></td>
           <td><code>number</code></td>
           <td><code>1024</code></td>
-          <td>Maximum tokens generated per response. For compiled bundles, must not exceed the compiled decode-chunk size. Applies on both platforms (LiteRT-LM 0.15+); override per message via <code>ExecuteOptions.maxOutputTokens</code>.</td>
+          <td>Maximum tokens generated per response, reasoning included. Applies on both platforms (LiteRT-LM 0.15+); override per message via <code>ExecuteOptions.maxOutputTokens</code>.</td>
         </tr>
         <tr>
           <td><code>maxTokens</code> <span class="pill dep">deprecated</span></td>
@@ -157,8 +157,8 @@
         <tr>
           <td><code>thinking</code></td>
           <td><code>ThinkingOptions</code></td>
-          <td>engine default</td>
-          <td>Session-default thinking/reasoning controls (Gemma 4, LiteRT-LM 0.15+). Override per message via <code>ExecuteOptions.thinking</code>.</td>
+          <td>the bundle's template (Gemma 4: off)</td>
+          <td>Session-default thinking/reasoning controls (Gemma 4, LiteRT-LM 0.15+). Reasoning counts toward <code>maxOutputTokens</code>. Override per message via <code>ExecuteOptions.thinking</code>.</td>
         </tr>
         <tr>
           <td><code>numThreads</code></td>
@@ -249,10 +249,7 @@
       KV cache the engine allocates for the conversation. It must be at least
       your total input tokens plus the output tokens you want, and for
       compiled bundles it should not exceed the bundle's compiled
-      cache_length (just as <code>maxOutputTokens</code> must not exceed the
-      compiled decode-chunk size). When a bundle declares its maximum,
-      <code>loadModel()</code> clamps a larger value to it before the memory
-      estimate.
+      cache_length.
     </p>
   </div>
 
@@ -270,7 +267,7 @@
           <td><code>maxOutputTokens</code></td>
           <td><code>number</code></td>
           <td>—</td>
-          <td>Cap output tokens for this message only, overriding session-level <code>maxOutputTokens</code>. Both platforms (LiteRT-LM 0.15+).</td>
+          <td>Cap output tokens, reasoning included, for this message only, overriding session-level <code>maxOutputTokens</code>. Both platforms (LiteRT-LM 0.15+).</td>
         </tr>
         <tr>
           <td><code>visualTokenBudget</code></td>
@@ -282,7 +279,7 @@
           <td><code>responseSchema</code></td>
           <td><code>string</code></td>
           <td>—</td>
-          <td>Constrain this response to match a JSON Schema (constrained decoding via LLGuidance, LiteRT-LM 0.15+). Pass the schema as a JSON string; the engine guarantees the output parses against it. Requires <code>enableStructuredOutput: true</code> at load time. Takes precedence over <code>responseRegex</code>. For best schema adherence use low-temperature sampling (<code>temperature: 0</code>) in the load config.</td>
+          <td>Constrain this response to match a JSON Schema (constrained decoding via LLGuidance, LiteRT-LM 0.15+). Pass the schema as a JSON string; the output parses against it unless <code>maxOutputTokens</code> cuts it off. Requires <code>enableStructuredOutput: true</code> at load time. Takes precedence over <code>responseRegex</code>. For best schema adherence use low-temperature sampling (<code>temperature: 0</code>) in the load config.</td>
         </tr>
         <tr>
           <td><code>responseRegex</code></td>
@@ -361,8 +358,8 @@
         <tr>
           <td><code>enabled</code></td>
           <td><code>boolean</code></td>
-          <td><code>true</code> (engine default)</td>
-          <td>Whether thinking/reasoning generation is enabled.</td>
+          <td><code>true</code>, once <code>thinking</code> is set</td>
+          <td>Whether thinking/reasoning generation is enabled. With <code>thinking</code> unset, the bundle's chat template decides (Gemma 4: off).</td>
         </tr>
         <tr>
           <td><code>tokenBudget</code></td>
@@ -381,7 +378,7 @@
   <ul>
     <li><code>'cpu'</code> — CPU inference (slowest, always available).</li>
     <li><code>'gpu'</code> — GPU acceleration: Metal on iOS, the OpenCL delegate on Android where the device ships <code>libOpenCL.so</code>.</li>
-    <li><code>'npu'</code> — NPU (fastest on supported hardware). Requires compatible hardware (e.g., Qualcomm Hexagon, MediaTek APU), and a per-SoC NPU build runs only on the SoC it was compiled for. iOS has no NPU backend.</li>
+    <li><code>'npu'</code> — NPU, for a model file compiled for the phone's chip. Android only; see <a href="#npu">NPU</a>.</li>
   </ul>
   <p>
     If the requested backend fails to start, the engine falls back to CPU.
@@ -393,12 +390,13 @@
 
   <h3 id="default-backend">Default backend</h3>
   <p>
-    With <code>backend</code> omitted, <code>loadModel()</code> uses the
-    bundle's preferred backend that this device can run, and CPU when the
-    bundle declares none. A bundle that only runs on hardware this device
-    lacks — a per-SoC NPU build on another phone — rejects with
-    <code>UNSUPPORTED</code>. Set <code>backend</code> to keep a fixed choice.
-    The same logic is available as
+    With <code>backend</code> omitted, <code>loadModel()</code> takes the
+    first backend the engine lists for the bundle that this device can run.
+    That is the CPU, unless the bundle names another one, which published
+    bundles rarely do. So set <code>backend: "gpu"</code> yourself where
+    <a href="models.html#getdeviceinfo"><code>getDeviceInfo().gpuAvailable</code></a>.
+    A bundle that names only backends this device lacks rejects with
+    <code>UNSUPPORTED</code>. The same logic is available as
     <a href="models.html#recommendbackend"><code>recommendBackend()</code></a>,
     which also explains its pick:
   </p>
@@ -411,6 +409,19 @@ rec.backend;    // what loadModel() picks when backend is omitted
 rec.candidates; // every backend this device can run for the bundle, best first
 rec.reason;     // why, including any backends it skipped</code></pre>
   </div>
+
+  <h3 id="npu">NPU <span class="pill android">Android</span></h3>
+  <p>
+    LiteRT-LM runs NPU builds: model files compiled for one chip, such as a
+    Snapdragon 8 Elite or a Google Tensor. This library passes the setting on,
+    but nobody has tested it on a phone with a supported NPU yet. It needs:
+  </p>
+  <ul>
+    <li><strong><code>backend: "npu"</code>, set by you.</strong> Published NPU builds don't say in their metadata that they need the NPU, so without the setting they start on the CPU, which can't run them.</li>
+    <li><strong>The right chip.</strong> Compare the file's name with <a href="models.html#getdeviceinfo"><code>getDeviceInfo().socModel</code></a> before you download it. The fallback to the CPU doesn't help with a file for another chip.</li>
+    <li><strong>The chip maker's libraries</strong> in your app, the dispatch library included, and unpacked at install: <code>packaging { jniLibs { useLegacyPackaging = true } }</code> in <code>android/app/build.gradle</code>.</li>
+    <li><strong>Android 12 (API 31) or newer</strong>, on arm64-v8a.</li>
+  </ul>
 
   <h3 id="deprecated-backend-helpers">Deprecated helpers <span class="pill dep">deprecated</span></h3>
   <p>
@@ -457,7 +468,7 @@ rec.reason;     // why, including any backends it skipped</code></pre>
       <tbody>
         <tr><td>iOS / Android</td><td><code>'cpu'</code></td><td><code>undefined</code></td></tr>
         <tr><td>iOS</td><td><code>'gpu'</code></td><td><code>undefined</code> (iOS always supports GPU via Metal)</td></tr>
-        <tr><td>Android</td><td><code>'gpu'</code></td><td>"GPU backend requires OpenCL support, which is unavailable on most Samsung and Qualcomm devices. Will automatically fall back to CPU if unavailable."</td></tr>
+        <tr><td>Android</td><td><code>'gpu'</code></td><td>"GPU backend requires an OpenCL driver, which not every phone has (getDeviceInfo().gpuAvailable tells). Will automatically fall back to CPU if unavailable."</td></tr>
         <tr><td>iOS</td><td><code>'npu'</code></td><td>"NPU (Neural Engine) is not yet supported on iOS. Mapped to GPU (Metal) internally."</td></tr>
         <tr><td>Android</td><td><code>'npu'</code></td><td>"NPU backend requires compatible hardware (Qualcomm Hexagon, MediaTek APU, etc.). Will automatically fall back to CPU if unavailable."</td></tr>
       </tbody>
@@ -590,6 +601,12 @@ rec.reason;     // why, including any backends it skipped</code></pre>
           <td>On Android the tool call surfaces once complete; still a typed <code>toolCall</code> event.</td>
         </tr>
         <tr>
+          <td><code>countTokens()</code></td>
+          <td><span class="yes">✓</span></td>
+          <td><span class="no">✗</span></td>
+          <td>Always returns -1 on Android: the Kotlin SDK has no tokenizer call.</td>
+        </tr>
+        <tr>
           <td>GPU backend</td>
           <td>Metal</td>
           <td>OpenCL delegate</td>
@@ -598,14 +615,14 @@ rec.reason;     // why, including any backends it skipped</code></pre>
         <tr>
           <td>NPU backend</td>
           <td>not supported (mapped to GPU/Metal)</td>
-          <td>Qualcomm Hexagon / MediaTek APU</td>
-          <td>A per-SoC NPU build runs only on its SoC. Auto-fallback to CPU on Android.</td>
+          <td>Qualcomm Hexagon / MediaTek APU / Google Tensor</td>
+          <td>Needs a file compiled for the phone's chip — see <a href="#npu">NPU</a>.</td>
         </tr>
         <tr>
           <td>Memory-pressure source</td>
           <td>dispatch memory-pressure source</td>
           <td><code>onTrimMemory</code></td>
-          <td>iOS: jetsam-aware <code>os_proc_available_memory</code>, RSS via <code>mach_task_basic_info</code>. Android: <code>ActivityManager.MemoryInfo</code>, <code>Debug.getNativeHeapAllocatedSize</code>.</td>
+          <td>iOS: jetsam-aware <code>os_proc_available_memory</code>, RSS via <code>mach_task_basic_info</code>. Android: <code>ActivityManager.MemoryInfo</code>, <code>Debug.getNativeHeapAllocatedSize</code>; Android 14–17 never reports <code>'critical'</code>.</td>
         </tr>
         <tr>
           <td>Big models (&gt;~2&nbsp;GB)</td>
@@ -644,8 +661,6 @@ rec.reason;     // why, including any backends it skipped</code></pre>
     <code>getDeviceInfo().gpuAvailable</code> reports whether this device has
     one, and <code>loadModel()</code> skips GPU without it when you leave
     <code>backend</code> unset; the engine auto-falls back to CPU either way.
-    NPU likewise falls back to CPU when the hardware (Qualcomm Hexagon,
-    MediaTek APU) is not present.
   </p>
   <div class="code">
     <div class="code-head"><span>typescript</span></div>

@@ -60,7 +60,7 @@ export interface UseModelResult {
    */
   errorCode: LiteRTLMErrorCode | null;
   /**
-   * What the loaded bundle declares about itself — modalities, context limit,
+   * What the loaded bundle declares about itself — modalities, default context,
    * backends, thinking/tool support, sampler defaults (null until loaded).
    */
   modelInfo: ModelInfo | null;
@@ -98,7 +98,8 @@ export interface UseModelResult {
   memoryForecast: MemoryForecast | null;
   /**
    * Last OS memory-pressure warning received while this hook was mounted
-   * (null if none). Reset on each successful load.
+   * (null if none). Reset on each successful load. Android 14–17 never
+   * reports 'critical': check `model.getMemoryUsage().isLowMemory` there.
    */
   memoryWarning: MemoryWarningLevel | null;
 }
@@ -342,7 +343,11 @@ export interface UseEmbedderResult {
  * @example
  * ```tsx
  * const { isReady, embed } = useEmbedder(EMBEDDING_GEMMA_2_TEXT_270M);
- * const vector = isReady ? await embed(EmbeddingTask.searchQuery(text), { normalize: true }) : null;
+ * const onSearch = async (text: string) => {
+ *   if (!isReady) return;
+ *   const vector = await embed(EmbeddingTask.searchQuery(text), { normalize: true });
+ *   // rank your stored vectors against it with topK()
+ * };
  * ```
  */
 export function useEmbedder(pathOrUrl: string, config?: UseEmbedderConfig): UseEmbedderResult {

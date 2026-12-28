@@ -70,7 +70,7 @@ export interface ConversationOptions {
 /**
  * A logical conversation sharing the loaded engine with other conversations.
  *
- * One engine holds one native context at a time: switching between
+ * The library keeps one native conversation at a time: switching between
  * conversations replays the target's transcript into a fresh context
  * (re-prefill on the next message — expect seconds of extra latency on long
  * transcripts). Multimodal turns replay as text placeholders (`[Image]`,
@@ -137,9 +137,10 @@ export type LiteRTLMInstance = Omit<LiteRTLM, "loadModel"> & {
   getMemoryForecast: () => MemoryForecast | null;
   /**
    * Execute inference receiving typed streaming events (token / toolCall /
-   * thinking) instead of a raw token stream. Completed tool calls arrive as
-   * `toolCall` events on both platforms; `streamToolCalls: true` streams them
-   * token by token (iOS). Answer them with `toolResultPart()`.
+   * thinking) instead of a raw token stream. A tool call arrives as a
+   * `toolCall` event once it is complete, on both platforms. Read the calls
+   * from the resolved reply with `parseToolCalls()`, and answer them with
+   * `toolResultPart()`.
    */
   executeWithEvents: (
     parts: MultimodalPart[],
@@ -521,13 +522,13 @@ export function createLLM(options?: CreateLLMOptions): LiteRTLMInstance {
   };
 
   // ── Inference queue and multi-conversation manager ─────────────────────
-  // An instance runs one message at a time, in call order. The engine has a
-  // single native conversation, and a message sent while another was still
+  // An instance runs one message at a time, in call order. It keeps a single
+  // native conversation, and a message sent while another was still
   // generating ran alongside it: on Android the first call resolved with the
   // second's reply, and a message sent during another's prefill failed with
   // "Session is not prefilled yet.".
   //
-  // One native context exists at a time; logical conversations are switched
+  // One native conversation exists at a time; logical conversations are switched
   // by snapshotting the outgoing native history and replaying the incoming
   // transcript via resetConversation (re-prefill on the next message).
   // `null` identifies the default conversation (top-level execute calls).

@@ -212,6 +212,8 @@ function Main() {
 
     try {
       const parts: any[] = [];
+      // Android release builds give these files a bare resource name as their
+      // URI, which fetch() rejects: test attachments in a development build.
       if (currentAttachment === "image") {
         const uri = Image.resolveAssetSource(TEST_IMAGE_ASSET)!.uri;
         parts.push({
@@ -287,8 +289,8 @@ function Main() {
   // so the Load button comes back for a retry.
   const isLoading = downloadProgress === 1 && !isReady && !error;
   const canInteract = !isReady && !isDownloading && !isLoading;
-  // No GPU driver (e.g. no OpenCL on most Samsung/Qualcomm Android phones, or
-  // an emulator): GPU would only fall back to CPU, so don't offer it.
+  // No GPU driver (an Android phone or emulator without OpenCL): the GPU would
+  // only fall back to the CPU, so don't offer it.
   const gpuWarning = useMemo(() => {
     try {
       return getDeviceInfo().gpuAvailable ? undefined : "unavailable";

@@ -61,10 +61,10 @@
     <table>
       <thead><tr><th>Dependency</th><th>Version</th></tr></thead>
       <tbody>
-        <tr><td>React Native</td><td>0.76+</td></tr>
+        <tr><td>React Native</td><td>0.81+ (with Expo: SDK 55+)</td></tr>
         <tr><td><code>react-native-nitro-modules</code></td><td>0.37.1+</td></tr>
         <tr><td>LiteRT-LM engine (bundled)</td><td>0.21.0</td></tr>
-        <tr><td>Android</td><td>API 26+, arm64-v8a</td></tr>
+        <tr><td>Android</td><td>API 26+, arm64-v8a, Android Gradle Plugin 8.11+, Kotlin 2.3+</td></tr>
         <tr><td>iOS</td><td>15.1+, arm64</td></tr>
       </tbody>
     </table>
@@ -86,8 +86,7 @@
     <div class="code-head"><span>app.json</span></div>
     <pre><code>{
   "expo": {
-    "plugins": ["react-native-litert-lm"],
-    "android": { "minSdkVersion": 26 }
+    "plugins": ["react-native-litert-lm"]
   }
 }</code></pre>
   </div>
@@ -98,13 +97,23 @@ npx expo run:ios      # or run:android</code></pre>
   </div>
 
   <h3 id="bare">Bare React Native</h3>
+  <p>On iOS, install the pods:</p>
   <div class="code">
     <div class="code-head"><span>shell</span></div>
-    <pre><code># iOS
-cd ios &amp;&amp; pod install
-
-# Android
-cd android &amp;&amp; ./gradlew clean</code></pre>
+    <pre><code>cd ios &amp;&amp; pod install</code></pre>
+  </div>
+  <p>On Android, change two lines (the Expo plugin does this for you):</p>
+  <div class="code">
+    <div class="code-head"><span>android/build.gradle</span></div>
+    <pre><code>buildscript {
+    ext {
+        minSdkVersion = 26 // the template has 24
+    }
+    dependencies {
+        // React Native 0.81–0.88; the 0.89 template's Kotlin is new enough
+        classpath("org.jetbrains.kotlin:kotlin-gradle-plugin:2.3.0")
+    }
+}</code></pre>
   </div>
 
   <h3 id="android-litert">Android apps that also use LiteRT</h3>
@@ -189,7 +198,7 @@ function Chat() {
     return &lt;Text&gt;{error ?? `Loading… ${Math.round(downloadProgress * 100)}%`}&lt;/Text&gt;;
 
   const ask = async () =&gt;
-    console.log(await model.execute([{ type: "text", text: "Hello!" }]));
+    console.log(await model?.execute([{ type: "text", text: "Hello!" }]));
 
   return &lt;Button title="Generate" onPress={ask} /&gt;;
 }</code></pre>
@@ -203,7 +212,7 @@ function Chat() {
   </p>
   <div class="code">
     <div class="code-head"><span>typescript</span></div>
-    <pre><code>await model.execute(
+    <pre><code>await model?.execute(
   [{ type: "text", text: "Write a haiku about RAM." }],
   (token, done) =&gt; {
     if (!done) appendToUI(token);
