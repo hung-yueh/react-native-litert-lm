@@ -106,7 +106,7 @@ npx expo prebuild
 npx expo run:ios      # or run:android
 ```
 
-`pod install`, which `expo prebuild` runs for you, also downloads the engine's iOS framework (100 MB) into `node_modules`. After reinstalling `node_modules`, run it again (`cd ios && pod install`).
+`pod install`, which `expo prebuild` runs for you, also downloads the engine's iOS framework (100 MB) into `node_modules`. After reinstalling `node_modules`, run it again (`cd ios && pod install`). With Yarn 1, do so after every `yarn add` too: it deletes the framework.
 
 **Bare React Native** — on iOS, run `cd ios && pod install`. On Android, change two lines in `android/build.gradle` (the Expo plugin does this for you):
 
@@ -664,7 +664,7 @@ React Native (TypeScript)
 ```
 
 - **iOS** — native Swift calling the C FFI directly; load, inference and teardown run on a serial `dev.litert.engine` queue, and nothing the JS thread calls waits on it: accessors like `getStats()` read a lock-protected snapshot, and `close()`, `unload()` and `resetConversation()` cancel a running message instead of waiting it out. Raw pointers are freed deterministically in `deinit`/`close()`/`unload()` for zero leaks. RSS read via `mach_task_basic_info`.
-- **Android** — stateless Kotlin conforming to `HybridLiteRTLMSpec`, with Proguard keep rules and optional `libOpenCL.so` probing for the GPU delegate (with a CPU fallback chain when engine creation fails). Messages generate on worker threads; a conversation is closed only once the messages running on it have returned, and `close()` frees the engine on a background thread.
+- **Android** — Kotlin conforming to `HybridLiteRTLMSpec`, with Proguard keep rules and optional `libOpenCL.so` probing for the GPU delegate (with a CPU fallback chain when engine creation fails). As on iOS, everything that uses the engine runs on one worker thread per instance, in call order, and no call from the JS thread waits for it: `close()`, `unload()` and `resetConversation()` cancel a running message and queue the rest.
 - **Embeddings** — a separate `Embedder` hybrid object with its own serial queue (iOS) or worker thread (Android), so an LLM and an embedder can run at the same time; `close()` returns at once and frees the engine after any in-flight call.
 
 ## Testing
