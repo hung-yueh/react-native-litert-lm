@@ -303,5 +303,10 @@ describe('modelFactory Security & Proxy Unit Tests', () => {
     llm.resetConversation(JSON.stringify([{ role: 'user', content: sent }]));
     const historyJson = (mockLiteRTLM.resetConversation as jest.Mock).mock.lastCall![0];
     expect(JSON.parse(historyJson)).toEqual([{ role: 'user', content: received }]);
+
+    const tool = { name: 'search', description: 'Search', parametersJson: JSON.stringify({ description: sent }) };
+    await llm.loadModel('/models/test.litertlm', { tools: [tool] });
+    const config = (mockLiteRTLM.loadModel as jest.Mock).mock.lastCall![1];
+    expect(JSON.parse(config.tools[0].parametersJson)).toEqual({ description: received });
   });
 });

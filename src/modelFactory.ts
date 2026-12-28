@@ -372,6 +372,13 @@ export function createLLM(options?: CreateLLMOptions): LiteRTLMInstance {
         speculativeDecodingMode: speculativeModeOf(rest.speculativeDecodingMode, enableSpeculativeDecoding),
       };
     }
+    if (effectiveConfig?.tools) {
+      const tools = effectiveConfig.tools.map((tool) => ({
+        ...tool,
+        parametersJson: wellFormedJson(tool.parametersJson),
+      }));
+      effectiveConfig = { ...effectiveConfig, tools };
+    }
 
     // Pre-flight memory check: refuse loads that would likely OOM-kill the
     // app. `forceLoad: true` opts out.
