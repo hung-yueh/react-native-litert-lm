@@ -579,7 +579,7 @@ const matches = topK(query, photos, 5);</code></pre>
   </div>
   <ul>
     <li><strong>Create on mount, close on unmount.</strong> The hook creates the embedder when it mounts and closes it when the component unmounts.</li>
-    <li><strong>Reloads follow the inputs.</strong> With <code>autoLoad</code> on, it loads on mount and again when <code>pathOrUrl</code> or a config value changes. The config is destructured into primitives, so an inline object literal does not cause reload loops.</li>
+    <li><strong>Reloads follow the inputs.</strong> With <code>autoLoad</code> on, it loads on mount and again when <code>pathOrUrl</code> or a config value changes. The config is compared by its contents, so an inline object literal does not cause reload loops.</li>
     <li><strong>Load failures land in state.</strong> <code>error</code> and <code>errorCode</code> describe a failed load; a failed <code>embed()</code> rejects with a typed error for you to catch.</li>
   </ul>
   <div class="code">
