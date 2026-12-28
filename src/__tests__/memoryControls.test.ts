@@ -53,22 +53,149 @@ describe("loadModel pre-flight memory check", () => {
     );
   });
 
-  it("loads normally when the estimate is safe", async () => {
-    // 1 MB model vs 4 MB available: modelBytes + kv + overhead — overhead
-    // floor is 200 MB… which exceeds 4 MB. Use a tiny context and override
-    // realism by pointing at the file-not-found path instead.
-    mockModelStore.getFileSizeBytes.mockReturnValue(-1);
-
-    const llm = createLLM();
-    await llm.loadModel("/local/model.litertlm");
-    expect(mockLiteRTLM.loadModel).toHaveBeenCalled();
-  });
-
   it("skips the pre-flight when the file size is unknown", async () => {
     mockModelStore.getFileSizeBytes.mockReturnValue(-1);
 
     const llm = createLLM();
     await expect(llm.loadModel("/local/model.litertlm")).resolves.not.toThrow();
+  });
+});
+
+describe("the memory pre-flight, by what is free", () => {
+  // A 1 GiB file needs 1.34 GiB on the CPU at the default 4,096 tokens
+  let free: number;
+  let now = Date.now();
+  const usage = mockLiteRTLM.getMemoryUsage.getMockImplementation();
+  const load = mockLiteRTLM.loadModel.getMockImplementation();
+  beforeEach(() => {
+    jest.clearAllMocks();
+    // No engine that an earlier test freed is recent
+    jest.useFakeTimers({ now: (now += 60_000) });
+    mockModelStore.getFileSizeBytes.mockReturnValue(GIB);
+    mockLiteRTLM.getMemoryUsage.mockImplementation(() => ({
+      nativeHeapBytes: 0,
+      residentBytes: 0,
+      availableMemoryBytes: free,
+      isLowMemory: false,
+    }));
+  });
+  afterEach(() => {
+    jest.useRealTimers();
+    mockLiteRTLM.getMemoryUsage.mockImplementation(usage);
+    mockLiteRTLM.loadModel.mockImplementation(load);
+    mockLiteRTLM.isReady.mockReturnValue(false);
+  });
+  /** The engine loads, and takes `bytes` of what is free. */
+  const engineTakes = (bytes: number) =>
+    mockLiteRTLM.loadModel.mockImplementationOnce(async () => {
+      free -= bytes;
+      mockLiteRTLM.isReady.mockReturnValue(true);
+    });
+  const refused = { code: "MEMORY_ESTIMATE_EXCEEDED" };
+
+  it.each([
+    ["safe", 4, true],
+    ["tight", 1.5, true],
+    ["critical", 1.2, false],
+  ])("verdict %s: %d GiB free, loads: %s", async (verdict, gib, loads) => {
+    free = gib * GIB;
+    const llm = createLLM();
+    expect(llm.estimateMemory("/m.litertlm")?.verdict).toBe(verdict);
+    if (loads) await llm.loadModel("/m.litertlm");
+    else await expect(llm.loadModel("/m.litertlm")).rejects.toMatchObject(refused);
+    expect(mockLiteRTLM.loadModel).toHaveBeenCalledTimes(loads ? 1 : 0);
+  });
+
+  it.each(["unload", "close"] as const)("waits for the memory of an engine %s() just freed", async (how) => {
+    free = GIB;
+    void createLLM()[how]();
+    const next = createLLM().loadModel("/m.litertlm");
+    await jest.advanceTimersByTimeAsync(900);
+    expect(mockLiteRTLM.loadModel).not.toHaveBeenCalled();
+    free = 2 * GIB;
+    await jest.advanceTimersByTimeAsync(100);
+    await next;
+    expect(mockLiteRTLM.loadModel).toHaveBeenCalledTimes(1);
+  });
+
+  it("gives up on it 2 s after the engine is free, however long unload() took", async () => {
+    free = GIB;
+    const llm = createLLM();
+    mockLiteRTLM.unload.mockImplementationOnce(() => new Promise((resolve) => setTimeout(resolve, 5_000)));
+    const unloaded = llm.unload();
+    await jest.advanceTimersByTimeAsync(5_000);
+    await unloaded;
+    const settled = jest.fn();
+    void llm.loadModel("/m.litertlm").catch(settled);
+    await jest.advanceTimersByTimeAsync(1900);
+    expect(settled).not.toHaveBeenCalled();
+    await jest.advanceTimersByTimeAsync(200);
+    expect(settled).toHaveBeenCalledWith(expect.objectContaining(refused));
+  });
+
+  it("retries a load the engine failed once its memory is back", async () => {
+    free = 2 * GIB;
+    mockLiteRTLM.loadModel.mockImplementationOnce(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 10_000));
+      free = GIB;
+      throw new Error("[LiteRTLM:load:RESOURCE_EXHAUSTED] Failed to allocate");
+    });
+    const llm = createLLM();
+    const failed = llm.loadModel("/m.litertlm").catch((e) => e);
+    await jest.advanceTimersByTimeAsync(10_000);
+    expect(await failed).toMatchObject({ code: "OUT_OF_MEMORY" });
+    const retry = llm.loadModel("/m.litertlm", { maxContextTokens: 1024 });
+    await jest.advanceTimersByTimeAsync(500);
+    free = 2 * GIB;
+    await jest.advanceTimersByTimeAsync(100);
+    await expect(retry).resolves.toBeUndefined();
+  });
+
+  it("waits for another instance's load before it reads what is free", async () => {
+    free = 2 * GIB;
+    let finish!: () => void;
+    mockLiteRTLM.loadModel.mockImplementationOnce(
+      () => new Promise<void>((resolve) => { finish = resolve; }),
+    );
+    const first = createLLM().loadModel("/m.litertlm");
+    await jest.advanceTimersByTimeAsync(0);
+    const second = createLLM().loadModel("/m.litertlm");
+    const settled = second.catch((e) => e);
+    await jest.advanceTimersByTimeAsync(5_000);
+    expect(mockLiteRTLM.loadModel).toHaveBeenCalledTimes(1);
+    free = 0.9 * GIB;
+    mockLiteRTLM.isReady.mockReturnValue(true);
+    finish();
+    await first;
+    mockLiteRTLM.isReady.mockReturnValue(false); // the second instance has no engine
+    expect(await settled).toMatchObject(refused);
+  });
+
+  it("reloads the loaded model whatever is free now", async () => {
+    free = 2 * GIB;
+    engineTakes(1.1 * GIB);
+    const llm = createLLM();
+    await llm.loadModel("/m.litertlm");
+    free = 0.1 * GIB; // an encoder, another engine or another app took the rest
+    await llm.loadModel("/m.litertlm", { temperature: 0.1 });
+    expect(mockLiteRTLM.loadModel).toHaveBeenCalledTimes(2);
+  });
+
+  it("counts the loaded engine's memory for a bigger model, and keeps it when that isn't enough", async () => {
+    free = 2 * GIB;
+    engineTakes(1.1 * GIB);
+    const llm = createLLM();
+    await llm.loadModel("/m.litertlm");
+    expect(llm.estimateMemory()?.availableBytes).toBe(2 * GIB);
+
+    await llm.loadModel("/m.litertlm", { maxContextTokens: 8192 }); // 1.39 GiB
+    expect(mockLiteRTLM.loadModel).toHaveBeenCalledTimes(2);
+
+    await jest.advanceTimersByTimeAsync(10_000);
+    mockModelStore.getFileSizeBytes.mockReturnValue(3 * GIB);
+    await expect(llm.loadModel("/big.litertlm")).rejects.toMatchObject(refused);
+    expect(mockLiteRTLM.loadModel).toHaveBeenCalledTimes(2);
+    expect(llm.getMemoryForecast()).not.toBeNull(); // still loaded
   });
 });
 

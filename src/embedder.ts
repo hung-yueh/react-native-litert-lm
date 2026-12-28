@@ -6,7 +6,7 @@ import { inspectModel, tryGetDeviceInfo } from "./modelInspector";
 import { LiteRTLMError, MemoryError } from "./core/errors";
 import { toLiteRTLMError, type NativePhase } from "./core/nativeError";
 import { toLocalPath } from "./core/modelPath";
-import { estimateMemory } from "./core/memoryEstimator";
+import { estimateMemory, type MemoryEstimate } from "./core/memoryEstimator";
 import { preflightEmbedder, type ModelInfo } from "./core/modelInfo";
 
 /** Text, or the same multimodal parts `execute()` takes. */
@@ -116,14 +116,15 @@ export function createEmbedder(): EmbedderInstance {
       }
 
       const fileSize = ModelRegistry.getFileSizeBytes(modelPath);
-      if (fileSize >= 0 && !effective?.forceLoad) {
-        const estimate = estimateMemory({
+      let estimate: MemoryEstimate | undefined;
+      if (fileSize >= 0) {
+        estimate = estimateMemory({
           modelFileSizeBytes: fileSize,
           availableMemoryBytes: native.getMemoryUsage().availableMemoryBytes,
           // No KV cache: activations scale with the input length instead.
           config: { backend: effective?.backend, maxContextTokens: effective?.maxInputLength ?? 512 },
         });
-        if (estimate.verdict === "critical") {
+        if (estimate.verdict === "critical" && !effective?.forceLoad) {
           throw new MemoryError(
             `Refusing to load embedding model (${Math.round(fileSize / (1024 * 1024))} MB): ` +
               `${estimate.recommendation} Pass { forceLoad: true } to override.`,
@@ -142,7 +143,11 @@ export function createEmbedder(): EmbedderInstance {
       };
       assertLatest();
       modelInfo = null; // native frees the loaded model first
-      await typed("load", () => native.loadModel(modelPath, effective));
+      await typed("load", () => native.loadModel(modelPath, effective)).catch((e: LiteRTLMError) => {
+        // As in createLLM(), isMemoryError() covers running out of memory in the engine too
+        if (e.code !== "OUT_OF_MEMORY" || !estimate) throw e;
+        throw new MemoryError(e.message, estimate, { code: e.code, nativeStatus: e.nativeStatus, cause: e.cause });
+      });
       assertLatest();
       modelInfo = info;
     },

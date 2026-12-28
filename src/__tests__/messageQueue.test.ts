@@ -254,13 +254,16 @@ describe('inference queue', () => {
 
     it('a load refused before it reaches the engine cancels nothing', async () => {
       const engine = holdGenerations();
-      // 8 GiB model vs the mock's 4 MB of available memory: refused up front
+      // 8 GiB model vs the mock's 4 MB of available memory: refused up front,
+      // and at once, as no engine was freed in the last 2 s
       mockModelStore.getFileSizeBytes.mockReturnValueOnce(8 * 1024 ** 3);
+      const clock = jest.spyOn(Date, 'now').mockReturnValue(Date.now() + 60_000);
       const a = llm.execute(text('A'));
       const b = llm.execute(text('B'));
       await expect(llm.loadModel('/models/huge.litertlm', { backend: 'cpu' })).rejects.toMatchObject({
         code: 'MEMORY_ESTIMATE_EXCEEDED',
       });
+      clock.mockRestore();
 
       engine.finish('A');
       await expect(a).resolves.toBe('reply to A');

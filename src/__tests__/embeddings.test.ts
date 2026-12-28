@@ -16,7 +16,7 @@ import {
   topK,
 } from "../core/embeddings";
 import { normalizeModelInfo, preflightEmbedder, type DeviceInfo } from "../core/modelInfo";
-import { LiteRTLMError, MemoryError } from "../core/errors";
+import { LiteRTLMError, MemoryError, isMemoryError } from "../core/errors";
 import { createEmbedder } from "../embedder";
 import { useEmbedder } from "../hooks";
 import {
@@ -184,6 +184,17 @@ describe("createEmbedder", () => {
     expect(mockEmbedder.loadModel).not.toHaveBeenCalled();
   });
 
+  // A 1 GiB file needs 1.31 GiB
+  it.each([
+    ["with room to spare", 4],
+    ["that just fits", 1.4],
+  ])("loads a model %s", async (_, gib) => {
+    mockModelStore.getFileSizeBytes.mockReturnValue(GIB);
+    mockEmbedder.getMemoryUsage.mockReturnValueOnce({ ...mockEmbedder.getMemoryUsage(), availableMemoryBytes: gib * GIB });
+    await createEmbedder().loadModel("/m/e.litertlm");
+    expect(mockEmbedder.loadModel).toHaveBeenCalledTimes(1);
+  });
+
   it("refuses a load that won't fit, unless forced", async () => {
     mockModelStore.getFileSizeBytes.mockReturnValue(8 * GIB);
     const err = await createEmbedder().loadModel("/m/huge.litertlm").catch((e) => e);
@@ -191,6 +202,17 @@ describe("createEmbedder", () => {
     expect(mockEmbedder.loadModel).not.toHaveBeenCalled();
     await createEmbedder().loadModel("/m/huge.litertlm", { forceLoad: true });
     expect(mockEmbedder.loadModel).toHaveBeenCalled();
+  });
+
+  it("an engine out of memory is a MemoryError with the estimate, as for an LLM", async () => {
+    mockModelStore.getFileSizeBytes.mockReturnValueOnce(1024 ** 3);
+    mockEmbedder.loadModel.mockRejectedValueOnce(
+      new Error("[LiteRTLM:load:RESOURCE_EXHAUSTED] Failed to allocate tensor arena"),
+    );
+    const err = await createEmbedder().loadModel("/m/e.litertlm", { forceLoad: true }).catch((e) => e);
+    expect(isMemoryError(err)).toBe(true);
+    expect(err.code).toBe("OUT_OF_MEMORY");
+    expect(err.nativeStatus.name).toBe("RESOURCE_EXHAUSTED");
   });
 
   it("embeds text and parts into Float32Arrays over the native buffer", async () => {

@@ -195,6 +195,13 @@ const wellFormedJson = (json: string): string =>
     (match) => (match.length === 6 ? "\\ufffd" : match),
   );
 
+/** When an engine was last freed, by any instance. */
+let engineFreedAt = -Infinity;
+/** An Android GPU driver returns a freed engine's memory up to about a second later (#41). */
+const RECLAIM_MS = 2000;
+/** The last load given to an engine, by any instance. Never rejects. */
+let engineLoad: Promise<void> = Promise.resolve();
+
 /**
  * Creates a new LiteRT-LM inference engine instance with memory controls:
  * automatic pre-flight estimation in `loadModel` (rejects with `MemoryError`
@@ -216,6 +223,8 @@ export function createLLM(options?: CreateLLMOptions): LiteRTLMInstance {
   let loadedModelFileSize = -1;
   let loadedConfig: LLMConfig | undefined;
   let loadedModelInfo: ModelInfo | null = null;
+  /** What the loaded engine took of the available memory */
+  let engineBytes = 0;
   let lastBudgetLevel: BudgetLevel = "ok";
   // Moved by loadModel(), unload() and close(). The latest call wins, as it
   // does in native code: a load that finds this moved rejects, before the
@@ -260,6 +269,10 @@ export function createLLM(options?: CreateLLMOptions): LiteRTLMInstance {
     }
   };
 
+  /** What a load on this instance can use: native frees the loaded engine first. */
+  const availableForLoad = () =>
+    native.getMemoryUsage().availableMemoryBytes + (native.isReady() ? engineBytes : 0);
+
   const runEstimate = (
     modelPath?: string,
     config?: LLMConfig,
@@ -271,10 +284,9 @@ export function createLLM(options?: CreateLLMOptions): LiteRTLMInstance {
         ? loadedModelFileSize
         : ModelRegistry.getFileSizeBytes(path);
     if (fileSize < 0) return null;
-    const usage = native.getMemoryUsage();
     return estimateMemory({
       modelFileSizeBytes: fileSize,
-      availableMemoryBytes: usage.availableMemoryBytes,
+      availableMemoryBytes: availableForLoad(),
       config: config ?? sizingConfig(loadedModelInfo, loadedConfig),
     });
   };
@@ -364,13 +376,22 @@ export function createLLM(options?: CreateLLMOptions): LiteRTLMInstance {
     // app. `forceLoad: true` opts out.
     const fileSize = ModelRegistry.getFileSizeBytes(modelPath);
     if (fileSize >= 0 && !effectiveConfig?.forceLoad) {
-      const usage = native.getMemoryUsage();
-      const estimate = estimateMemory({
-        modelFileSizeBytes: fileSize,
-        availableMemoryBytes: usage.availableMemoryBytes,
-        config: sizingConfig(info, effectiveConfig),
-      });
-      if (estimate.verdict === "critical") {
+      await engineLoad; // it takes its memory, or gives it back, before this load
+      // A model that needs no more than the one it replaces fits in its place
+      const replaced = native.isReady() ? (runEstimate()?.totalEstimatedBytes ?? 0) : 0;
+      const estimateNow = () =>
+        estimateMemory({
+          modelFileSizeBytes: fileSize,
+          availableMemoryBytes: availableForLoad(),
+          config: sizingConfig(info, effectiveConfig),
+        });
+      let estimate = estimateNow();
+      const tooBig = () => estimate.verdict === "critical" && estimate.totalEstimatedBytes > replaced;
+      while (tooBig() && Date.now() - engineFreedAt < RECLAIM_MS) {
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        estimate = estimateNow();
+      }
+      if (tooBig()) {
         throw new MemoryError(
           `Refusing to load model (${Math.round(fileSize / (1024 * 1024))} MB): ` +
             estimate.recommendation +
@@ -389,9 +410,16 @@ export function createLLM(options?: CreateLLMOptions): LiteRTLMInstance {
       }
     };
     assertLatest();
+    const available = availableForLoad();
     // Native frees the loaded model first, so it is gone even if this load fails
     dropEngine();
-    await native.loadModel(modelPath, effectiveConfig).catch((e: unknown) => {
+    const load = native.loadModel(modelPath, effectiveConfig);
+    const settled = () => {
+      if (native.isReady()) engineBytes = Math.max(0, available - native.getMemoryUsage().availableMemoryBytes);
+      else engineFreedAt = Date.now(); // it failed, or was unloaded or closed meanwhile
+    };
+    engineLoad = load.then(settled, settled);
+    await load.catch((e: unknown) => {
       throw toTypedError(e, "load", { modelPath, config: sizingConfig(info, effectiveConfig) });
     });
     // Native also resolves a load it freed again because a later call won
@@ -686,6 +714,7 @@ export function createLLM(options?: CreateLLMOptions): LiteRTLMInstance {
    * Its model's facts and conversations go with it.
    */
   const dropEngine = () => {
+    engineFreedAt = Date.now();
     engineEpoch++;
     loadedModelPath = undefined;
     loadedModelFileSize = -1;
@@ -702,6 +731,7 @@ export function createLLM(options?: CreateLLMOptions): LiteRTLMInstance {
     lifecycle++;
     dropEngine();
     await native.unload();
+    engineFreedAt = Date.now(); // it had to wait for a message's prefill, say
     recordMemorySnapshot();
   };
 
