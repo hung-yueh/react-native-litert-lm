@@ -91,7 +91,8 @@ export { ModelRegistry } from "./modelRegistry";
 export { createEmbedder } from "./embedder";
 export type { EmbedderInstance, EmbeddingInput } from "./embedder";
 export type { EmbedderConfig, EmbeddingOptions } from "./specs/Embedder.nitro";
-export type { ModelDownloadOptions } from "./modelRegistry";
+export type { ModelDownloadOptions, ModelFile } from "./modelRegistry";
+export type { TokenCallback } from "./inferenceRouting";
 export * from "./hooks";
 
 /**
@@ -116,7 +117,7 @@ export * from "./hooks";
  * // Streaming text
  * await llm.execute(
  *   [{ type: 'text', text: 'Write me a haiku' }],
- *   (token, done) => { process.stdout.write(token); }
+ *   (token, done) => { appendToUI(token); }
  * );
  *
  * // Multimodal (image path — auto-scaled to 1024px on both platforms)
@@ -202,9 +203,7 @@ export function checkBackendSupport(backend: Backend): string | undefined {
   warnDeprecated("checkBackendSupport()", "recommendBackend(info).candidates");
   if (backend === "gpu") {
     if (Platform.OS === "android") {
-      // LiteRT-LM GPU delegate requires OpenCL, which is unavailable
-      // on most Samsung/Qualcomm devices. Only Pixel devices reliably expose it.
-      return "GPU backend requires OpenCL support, which is unavailable on most Samsung and Qualcomm devices. Will automatically fall back to CPU if unavailable.";
+      return "GPU backend requires an OpenCL driver, which not every phone has (getDeviceInfo().gpuAvailable tells). Will automatically fall back to CPU if unavailable.";
     }
     // iOS always supports GPU via Metal
     return undefined;
@@ -232,21 +231,9 @@ export function checkBackendSupport(backend: Backend): string | undefined {
  * Both iOS (v0.12.0 CLiteRTLM xcframework) and Android (LiteRT-LM SDK) ship the
  * vision/audio executor ops, so there is no platform-level block. Whether a
  * given call succeeds depends on the **loaded model**: only multimodal models
- * (e.g. Gemma 4) bundle the vision/audio executors. Pass `multimodal: true` to
- * `loadModel` for such models, or rely on filename sniffing ("3n"/"gemma3").
+ * (e.g. Gemma 4) bundle the vision/audio executors.
  *
  * @returns Error message if multimodal is not supported, undefined if OK
- *
- * @example
- * ```typescript
- * const error = checkMultimodalSupport();
- * if (error) {
- *   console.warn(error);
- *   // Fall back to text-only
- * } else {
- *   llm.sendMessageWithImage('Describe this', imagePath);
- * }
- * ```
  */
 export function checkMultimodalSupport(): string | undefined {
   warnDeprecated("checkMultimodalSupport()", "(await inspectModel(path)).modalities");
@@ -280,8 +267,7 @@ export const EMBEDDING_GEMMA_2_TEXT_270M =
 /**
  * Download URL for EmbeddingGemma 2 740M (485 MB): text, images and audio in
  * one 768-dim space (cross-modal search). Public — no Hugging Face account
- * required. Load with `createEmbedder()`; per-SoC NPU variants live in the
- * same repository.
+ * required. Load with `createEmbedder()`.
  */
 export const EMBEDDING_GEMMA_2_740M =
   "https://huggingface.co/litert-community/embeddinggemma-2-740m-litert-lm/resolve/main/embeddinggemma-2-740m.litertlm";

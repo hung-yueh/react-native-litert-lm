@@ -49,7 +49,7 @@ function native(patch: Omit<Partial<NativeInfo>, "modalities"> & {
   };
 }
 
-/** Shaped like the Gemma 4 E2B bundle: multimodal, GPU-preferred, thinking + tools. */
+/** Gemma 4 E2B's capabilities, in a bundle that names the GPU first (the published one names no backend). */
 const gemmaLike = () =>
   native({
     maxContextTokens: 32768,
@@ -69,14 +69,14 @@ const gemmaLike = () =>
     },
   });
 
-/** Shaped like embeddinggemma-2-740m_Qualcomm_SM8750.litertlm. */
-const npuEmbedder = () =>
+/** An NPU build that names its chip (the published ones don't). */
+const npuEmbedder = (socName = "SM8750") =>
   native({
     modelType: "embedding" as any,
     embeddingDimension: 768,
     embeddingSignatureSelection: [128, 256, 512, 1024, 2048, 8192],
     modalities: {
-      text: { supported: true, backends: ["npu"], npuBrand: "qualcomm", socName: "SM8750" },
+      text: { supported: true, backends: ["npu"], npuBrand: "qualcomm", socName },
     },
   });
 
@@ -167,6 +167,21 @@ describe("recommendBackend", () => {
     expect(rec).toMatchObject({ backend: "cpu", candidates: ["cpu"], compatible: true });
   });
 
+  it("starts with the CPU for a bundle that names no backend, and offers the GPU", () => {
+    // What the engine lists for the published Gemma 4 bundles
+    const published = normalizeModelInfo(
+      "/m/gemma-4-E2B-it.litertlm",
+      native({ modalities: { text: { supported: true, backends: ["cpu", "gpu"] } } }),
+    );
+    expect(recommendBackend(published, { device: ios })).toEqual({
+      backend: "cpu",
+      candidates: ["cpu", "gpu"],
+      compatible: true,
+      reason: "Backends in the engine's order: cpu > gpu; using cpu.",
+    });
+    expect(recommendBackend(published, { device: galaxy }).candidates).toEqual(["cpu"]);
+  });
+
   it("follows the bundle's preference when the device can run it", () => {
     expect(recommendBackend(gemma, { device: ios })).toMatchObject({
       backend: "gpu",
@@ -197,6 +212,8 @@ describe("recommendBackend", () => {
     expect(elsewhere.compatible).toBe(false);
     expect(elsewhere.candidates).toEqual([]);
     expect(elsewhere.reason).toContain("built for SM8750, device is Tensor G4");
+    const tensor = normalizeModelInfo("/m/tensor.litertlm", npuEmbedder("Tensor_G4"));
+    expect(recommendBackend(tensor, { device: pixel }).backend).toBe("npu");
   });
 
   it("never picks NPU on iOS", () => {

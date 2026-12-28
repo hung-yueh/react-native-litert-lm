@@ -53,9 +53,13 @@ export interface ModelInfo {
   dynamicContext: boolean;
   /** Oldest LiteRT-LM runtime that can run the bundle, when declared */
   minRuntimeVersion: string | null;
-  /** Backends the bundle declares per modality, most preferred first (empty = undeclared) */
+  /**
+   * Backends per modality, in the engine's order: those the bundle names, or
+   * the CPU and the GPU when it names none, as most do. Empty for a modality
+   * the bundle doesn't have.
+   */
   backends: Record<Modality, Backend[]>;
-  /** NPU targets, for modalities compiled for a specific NPU */
+  /** NPU targets, for modalities whose metadata names a chip (published NPU builds don't) */
   npu: Partial<Record<Modality, NpuTarget>>;
   /** Generation capabilities (LLM bundles) */
   llm?: {
@@ -168,7 +172,7 @@ export interface BackendRecommendation {
 /** Options for {@link recommendBackend}. */
 export interface RecommendBackendOptions {
   /**
-   * `'speed'` (default) follows the bundle's own preference order;
+   * `'speed'` (default) follows the engine's order for the bundle;
    * `'compatibility'` puts CPU first whenever the bundle allows it.
    */
   prefer?: "speed" | "compatibility";
@@ -176,14 +180,15 @@ export interface RecommendBackendOptions {
   device?: DeviceInfo;
 }
 
-const sameSoc = (a: string, b: string) => a.trim().toUpperCase() === b.trim().toUpperCase();
+// "Tensor_G5" in a bundle is "Tensor G5" in Build.SOC_MODEL
+const socKey = (name: string) => name.trim().toUpperCase().replace(/_/g, " ");
 
 /**
- * Pick the backend for a bundle on this device, from what the bundle declares
- * (`ModelInfo.backends.text`, most preferred first) filtered by what the
- * device can run: no GPU driver drops `'gpu'`, an NPU build for another SoC
- * drops `'npu'`, and iOS has no NPU backend. A bundle that declares nothing
- * gets CPU — the safe default this library has always used.
+ * Pick the backend for a bundle on this device: the first in the engine's
+ * order (`ModelInfo.backends.text`) that the device can run. No GPU driver
+ * drops `'gpu'`, a bundle that names another chip drops `'npu'`, and iOS has
+ * no NPU backend. For a bundle that names no backend, as most do, that is the
+ * CPU; `candidates` tells whether the GPU is an option.
  */
 export function recommendBackend(
   info: ModelInfo,
@@ -213,7 +218,7 @@ export function recommendBackend(
         return false;
       }
       if (npuTarget?.socName) {
-        if (!device?.socModel || !sameSoc(device.socModel, npuTarget.socName)) {
+        if (!device?.socModel || socKey(device.socModel) !== socKey(npuTarget.socName)) {
           dropped.push(`npu (built for ${npuTarget.socName}, device is ${device?.socModel ?? "unknown"})`);
           return false;
         }
@@ -241,7 +246,7 @@ export function recommendBackend(
     backend: candidates[0],
     candidates,
     compatible: true,
-    reason: `The bundle prefers ${declared.join(" > ")}; ${candidates[0]} is the best this device can run.${why}`,
+    reason: `Backends in the engine's order: ${declared.join(" > ")}; using ${candidates[0]}.${why}`,
   };
 }
 

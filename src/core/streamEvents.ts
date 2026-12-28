@@ -1,11 +1,10 @@
 /**
  * Incremental parser that splits a raw LLM token stream into typed events.
  *
- * With `streamToolCalls` enabled (LiteRT-LM v0.14+), tool-call — and, for
- * thinking models, reasoning — content arrives inline in the token stream,
- * wrapped in channel markers (e.g. `<tool_call>…</tool_call>`). This parser
- * turns that interleaved stream into typed events so apps never have to
- * regex the raw text.
+ * Tool calls and reasoning arrive inline in the token stream, wrapped in
+ * channel markers (`<tool_call>…</tool_call>`, {@link NATIVE_THINKING_CHANNEL}).
+ * This parser turns that interleaved stream into typed events so apps never
+ * have to regex the raw text.
  *
  * Pure and incremental: feed it chunks as they arrive; markers split across
  * chunk boundaries are handled by buffering the longest possible marker prefix.
@@ -77,12 +76,6 @@ export function createStreamEventParser(
   let buffer = "";
   let finished = false;
 
-  /** Longest marker length — upper bound on how much tail we must hold back. */
-  const maxMarkerLen = channels.reduce(
-    (m, c) => Math.max(m, c.start.length, c.end.length),
-    0,
-  );
-
   /** Length of the longest suffix of `text` that is a proper prefix of `marker`. */
   const partialSuffixLen = (text: string, marker: string): number => {
     const maxLen = Math.min(text.length, marker.length - 1);
@@ -94,7 +87,6 @@ export function createStreamEventParser(
 
   /** How many trailing chars might be an incomplete marker and must be held. */
   const holdbackLen = (text: string): number => {
-    if (maxMarkerLen === 0) return 0;
     const markers = active
       ? [active.end]
       : channels.map((c) => c.start);

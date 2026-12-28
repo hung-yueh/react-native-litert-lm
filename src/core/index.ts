@@ -87,3 +87,11 @@ export type { EmbeddingDocument, EmbeddingMatch } from "./embeddings";
 export { parseToolCalls, stripToolCalls, toolResultPart } from "./tools";
 export type { ToolCallRequest } from "./tools";
 export { setDeprecationWarningsEnabled } from "./deprecations";
+export type {
+  Backend,
+  LLMConfig,
+  Message,
+  MultimodalPart,
+  SpeculativeDecodingMode,
+} from "../specs/LiteRTLM.nitro";
+export type { EmbedderConfig } from "../specs/Embedder.nitro";
