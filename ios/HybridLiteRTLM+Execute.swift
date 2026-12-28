@@ -98,7 +98,7 @@ extension HybridLiteRTLM {
         defer { tempFiles.forEach { try? FileManager.default.removeItem(atPath: $0) } }
         // Media first, so a missing file is named even when no model is loaded.
         let input = try inputOf(parts, &tempFiles)
-        let conversation = try self.conversation(for: options)
+        let conversation = try self.conversation(for: options, epoch: epoch)
         try requireEncoders(parts)
         let args = try makeOptionalArgs(options)
         defer { if let args = args { litert_lm_conversation_optional_args_delete(args) } }
@@ -173,24 +173,34 @@ extension HybridLiteRTLM {
             s.generating = (conversation, epoch)
             return true
         }
-        guard isCurrent else {
-            throw LiteRTLMNativeError(
-                .execute, status: "CANCELLED", code: "INFERENCE_CANCELLED",
-                "The conversation was reset or the model unloaded before this message ran.")
-        }
+        guard isCurrent else { throw Self.conversationEnded }
+    }
+
+    /// Refuses a message whose conversation has ended.
+    static var conversationEnded: LiteRTLMNativeError {
+        LiteRTLMNativeError(
+            .execute, status: "CANCELLED", code: "INFERENCE_CANCELLED",
+            "The conversation was reset or the model unloaded before this message ran.")
     }
 
     // MARK: - Input
 
     /// Refuses parts and options that can't make a message, before anything runs.
     private func requireValid(_ parts: [InputPart], _ options: ExecuteOptions?) throws {
-        if options?.responseSchema != nil || options?.responseRegex != nil, config?.enableStructuredOutput != true {
+        func invalid(_ detail: String) -> LiteRTLMNativeError {
+            LiteRTLMNativeError(.execute, status: "INVALID_ARGUMENT", code: "INVALID_INPUT", detail)
+        }
+        // The engine would fail the message for it without saying it was the schema
+        if let schema = options?.responseSchema,
+           (try? JSONSerialization.jsonObject(with: Data(schema.utf8), options: .fragmentsAllowed)) == nil {
+            throw invalid("responseSchema is not valid JSON")
+        }
+        // Without a model, that is what to report
+        if options?.responseSchema != nil || options?.responseRegex != nil,
+           conversation != nil, config?.enableStructuredOutput != true {
             throw LiteRTLMNativeError(
                 .execute, status: "FAILED_PRECONDITION", code: "INVALID_CONFIG",
                 "responseSchema/responseRegex require enableStructuredOutput: true in the loadModel() config.")
-        }
-        func invalid(_ detail: String) -> LiteRTLMNativeError {
-            LiteRTLMNativeError(.execute, status: "INVALID_ARGUMENT", code: "INVALID_INPUT", detail)
         }
         // A tool-result message is a 'tool' turn: results only, each naming its tool.
         let results = parts.filter { $0.type == .toolresult }

@@ -419,6 +419,53 @@ class HybridLiteRTLMTests: XCTestCase {
         }
     }
 
+    /// A load that waits to start, with a message sent behind it, and `overtake` called on both.
+    private func overtakenLoad(_ overtake: (HybridLiteRTLM, String) throws -> Void) async throws {
+        let bridge = HybridLiteRTLM()
+        let model = "overtaken_\(UUID().uuidString).litertlm"
+        let path = NSTemporaryDirectory() + model
+        FileManager.default.createFile(atPath: path, contents: Data(repeating: 0x42, count: 4096))
+        defer { try? FileManager.default.removeItem(atPath: path) }
+        let ticket = Teardowns.begin()
+        let load = try bridge.loadModel(modelPath: path, config: nil)
+        let message = try bridge.sendMessage(message: "hi")
+        try overtake(bridge, model)
+        Teardowns.end(ticket)
+        do {
+            _ = try await load.await()
+            XCTFail("an overtaken load resolved")
+        } catch {
+            XCTAssertEqual((error as? LiteRTLMNativeError)?.code, "MODEL_NOT_LOADED", "\(error)")
+        }
+        do {
+            _ = try await message.await()
+            XCTFail("a message ran without a model")
+        } catch {
+            XCTAssertEqual((error as? LiteRTLMNativeError)?.code, "INFERENCE_CANCELLED", "\(error)")
+        }
+    }
+
+    func testAnOvertakenLoadAndTheMessageBehindItReject() async throws {
+        try await overtakenLoad { bridge, model in _ = try bridge.deleteModel(fileName: model) }
+        try await overtakenLoad { bridge, _ in _ = try bridge.unload() }
+        try await overtakenLoad { bridge, _ in try bridge.close() }
+    }
+
+    func testASchemaIsCheckedBeforeTheModel() async throws {
+        for (schema, code) in [("{not json", "INVALID_INPUT"), ("{}", "MODEL_NOT_LOADED")] {
+            let options = ExecuteOptions(
+                maxOutputTokens: nil, visualTokenBudget: nil, responseSchema: schema, responseRegex: nil,
+                repetitionPenalty: nil, presencePenalty: nil, frequencyPenalty: nil, penaltyWindowSize: nil,
+                noRepeatNgramSize: nil, noRepeatNgramWindowSize: nil, suppressTokens: nil, thinking: nil)
+            do {
+                _ = try await bridge.execute(parts: [.textPart("hi")], onToken: nil, options: options).await()
+                XCTFail("a message ran without a model")
+            } catch {
+                XCTAssertEqual((error as? LiteRTLMNativeError)?.code, code, schema)
+            }
+        }
+    }
+
     /// A load waits for engines closed before it was called — and only those,
     /// so a close() queued behind a load can't deadlock it.
     func testLoadsWaitOnlyForEarlierTeardowns() {
