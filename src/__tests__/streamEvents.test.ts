@@ -100,6 +100,10 @@ describe("createStreamEventParser — channel extraction", () => {
     expect(events[events.length - 1]!.done).toBe(true);
   });
 
+  it("gives back a reply's end that only looks like the start of a marker", () => {
+    expect(textOf(collect(["a ", "<tool"]), "token")).toBe("a <tool");
+  });
+
   it("does not emit held-back partial markers as text mid-stream", () => {
     const parser = createStreamEventParser();
     const first = parser.push("text <tool");

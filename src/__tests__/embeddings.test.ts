@@ -231,8 +231,12 @@ describe("createEmbedder", () => {
 
   it("embeds a batch in one native call", async () => {
     const embedder = createEmbedder();
-    const vectors = await embedder.embedBatch(["a", "bb", [{ type: "text", text: "ccc" }]]);
+    const vectors = await embedder.embedBatch(["a", "bb", [{ type: "text", text: "ccc" }]], { normalize: true });
     expect(mockEmbedder.embedBatch).toHaveBeenCalledTimes(1);
+    expect(mockEmbedder.embedBatch).toHaveBeenCalledWith(
+      ["a", "bb", "ccc"].map((text) => [{ type: "text", text }]),
+      { normalize: true },
+    );
     expect(vectors.map((v) => v[0])).toEqual([1, 2, 3]);
     expect(await embedder.embedBatch([])).toEqual([]);
     expect(mockEmbedder.embedBatch).toHaveBeenCalledTimes(1);
@@ -277,6 +281,37 @@ describe("createEmbedder", () => {
       "cd".repeat(32),
       expect.any(Function),
     );
+  });
+
+  it("loads with the backend the bundle prefers", async () => {
+    const bundle = embeddingBundle();
+    bundle.modalities[0].backends = ["gpu", "cpu"];
+    mockModelInspector.inspect.mockResolvedValue(bundle);
+    await createEmbedder().loadModel("/m/e.litertlm");
+    expect(mockEmbedder.loadModel).toHaveBeenCalledWith("/m/e.litertlm", { backend: "gpu" });
+  });
+
+  it("loads a bundle whose metadata it can't read, but not a missing file", async () => {
+    mockModelInspector.inspect.mockRejectedValueOnce(new Error("[LiteRTLM:inspect:INTERNAL] no metadata"));
+    await createEmbedder().loadModel("/m/old.litertlm");
+    expect(mockEmbedder.loadModel).toHaveBeenCalledTimes(1);
+    mockModelInspector.inspect.mockRejectedValueOnce(new Error("[LiteRTLM:inspect:NOT_FOUND:MODEL_NOT_FOUND] gone"));
+    await expect(createEmbedder().loadModel("/m/gone.litertlm")).rejects.toMatchObject({ code: "MODEL_NOT_FOUND" });
+    expect(mockEmbedder.loadModel).toHaveBeenCalledTimes(1);
+  });
+
+  it("doesn't load into an embedder unloaded while its model was downloading", async () => {
+    let finish!: (path: string) => void;
+    mockModelStore.downloadFile.mockImplementationOnce(
+      () => new Promise<string>((resolve) => { finish = resolve; }),
+    );
+    const embedder = createEmbedder();
+    const load = embedder.loadModel("https://example.com/egemma.litertlm");
+    await embedder.unload();
+    finish("/mock/path/egemma.litertlm");
+
+    await expect(load).rejects.toMatchObject({ code: "MODEL_NOT_LOADED" });
+    expect(mockEmbedder.loadModel).not.toHaveBeenCalled();
   });
 
   it("doesn't load into an embedder closed while its model was downloading", async () => {
@@ -378,6 +413,39 @@ describe("useEmbedder", () => {
       "ef".repeat(32),
       expect.any(Function),
     );
+  });
+
+  it("waits for load() without autoLoad, reports the download and passes embedding options", async () => {
+    const { result } = renderHook(() => useEmbedder("https://example.com/egemma.litertlm", { autoLoad: false }));
+    expect(mockEmbedder.loadModel).not.toHaveBeenCalled();
+    await expect(result.current.embedBatch(["a"])).rejects.toMatchObject({ code: "MODEL_NOT_LOADED" });
+    await TestRenderer.act(async () => { await result.current.load(); });
+    expect(result.current).toMatchObject({ isReady: true, downloadProgress: 1 });
+
+    const options = { normalize: true, outputSize: 4 };
+    await result.current.embed("a", options);
+    await result.current.embedBatch(["a"], options);
+    expect(mockEmbedder.embed).toHaveBeenCalledWith([{ type: "text", text: "a" }], options);
+    expect(mockEmbedder.embedBatch).toHaveBeenCalledWith([[{ type: "text", text: "a" }]], options);
+  });
+
+  it("loads again for another path, checksum or setting", async () => {
+    let props = { path: "/m/a.litertlm", sha256: "ab".repeat(32), maxInputLength: 256 };
+    let renderer!: TestRenderer.ReactTestRenderer;
+    const Probe = ({ path, ...config }: typeof props) => (useEmbedder(path, config), null);
+    await TestRenderer.act(async () => {
+      renderer = TestRenderer.create(React.createElement(Probe, props));
+    });
+    for (const change of [{ path: "/m/b.litertlm" }, { sha256: "cd".repeat(32) }, { maxInputLength: 512 }]) {
+      props = { ...props, ...change };
+      await TestRenderer.act(async () => renderer.update(React.createElement(Probe, props)));
+    }
+    expect(mockEmbedder.loadModel.mock.calls.map(([path, config]) => [path, config])).toEqual([
+      ["/m/a.litertlm", { maxInputLength: 256 }],
+      ["/m/b.litertlm", { maxInputLength: 256 }],
+      ["/m/b.litertlm", { maxInputLength: 256 }],
+      ["/m/b.litertlm", { maxInputLength: 512 }],
+    ]);
   });
 
   it("is ready without an error after Strict Mode mounts it twice", async () => {

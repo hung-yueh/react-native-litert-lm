@@ -44,11 +44,6 @@ describe("memory estimator vs device baselines", () => {
 
   const entries = Object.entries(raw.baselines as Record<string, BaselineEntry>);
 
-  if (entries.length === 0) {
-    it.skip("no device baselines recorded yet (populate via scripts/device-memory-scenarios.md)", () => {});
-    return;
-  }
-
   it.each(entries)(
     "estimate for %s is within tolerance of the recorded device peak",
     (_device, baseline) => {

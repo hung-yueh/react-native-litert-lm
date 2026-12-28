@@ -107,6 +107,16 @@ describe("resolveVariant", () => {
     expect(r?.reason).toContain("no budget-2019 entry; using the midrange recommendation");
   });
 
+  it("falls back to the smallest file, on its default backend and with its folder", () => {
+    const m = lfmLike();
+    for (const v of m.variants) v.recommended = [];
+    Object.assign(m.variants[1], { file: "phone builds/gpu.litertlm", size_bytes: 1 });
+    expect(resolveVariant(m, { platform: "android" })).toMatchObject({
+      backend: "gpu",
+      url: "https://huggingface.co/litert-community/LFM2.5-1.2B-Instruct/resolve/main/phone%20builds/gpu.litertlm",
+    });
+  });
+
   it("builds URLs from the fetched revision", () => {
     const m = lfmLike();
     m.revision = "abc123";
@@ -313,6 +323,12 @@ describe("resolutionFor", () => {
     expect(r?.sha256).toBe("b".repeat(64));
     expect(r?.notes).toContain("iPhone Metal fails on this family — use CPU on iOS");
     expect(r?.contextLength).toBe(4096);
+  });
+
+  it("keeps this package's output budget over a lower floor, and maps top_p", () => {
+    const m = lfmLike();
+    m.model.session_defaults = { max_output_tokens_min: 256, top_p: 0.9 };
+    expect(resolutionFor(m, { backend: "gpu" })?.config).toEqual({ backend: "gpu", maxOutputTokens: 1024, topP: 0.9 });
   });
 
   it("passes a variant's sha256 on as a download takes it", () => {

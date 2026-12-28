@@ -236,6 +236,10 @@ describe("estimateMemory / getMemoryForecast on the instance", () => {
     expect(forecast!.maxContextTokens).toBe(512);
     expect(forecast!.contextUsedFraction).toBe(0.25);
     expect(forecast!.nearingLimit).toBe(false);
+
+    // -1: the engine can't tell right now
+    mockLiteRTLM.getContextTokenCount.mockReturnValueOnce(-1);
+    expect(llm.getMemoryForecast()).toBeNull();
   });
 });
 

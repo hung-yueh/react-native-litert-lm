@@ -68,17 +68,6 @@ describe('multi-conversation manager', () => {
     warn.mockRestore();
   });
 
-  it('drops speculative decoding for a loaded bundle without a drafter', async () => {
-    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
-    await llm.loadModel('/m/plain.litertlm', { backend: 'cpu' }); // the mock bundle declares no drafter
-    const conv = llm.createConversation({ speculativeDecoding: true });
-    await conv.execute([{ type: 'text', text: 'hi' }]);
-
-    expect(mockLiteRTLM.resetConversation).toHaveBeenLastCalledWith(undefined, undefined, undefined, undefined);
-    expect(warn.mock.calls.some((c) => String(c[0]).includes('no multi-token-prediction drafter'))).toBe(true);
-    warn.mockRestore();
-  });
-
   it('does not reset again for consecutive executes on the same conversation', async () => {
     const conv = llm.createConversation();
     await conv.execute([{ type: 'text', text: 'one' }]);
@@ -190,16 +179,38 @@ describe('multi-conversation manager', () => {
     expect(mockLiteRTLM.resetConversation).toHaveBeenCalledTimes(3);
   });
 
-  it('loadModel clears saved transcripts and the active conversation', async () => {
-    const conv = llm.createConversation();
-    await conv.execute([{ type: 'text', text: 'hi' }]);
+  it("a load forgets the last model's saved transcripts and the active conversation", async () => {
+    const saved = llm.createConversation();
+    const active = llm.createConversation();
+    await saved.execute([{ type: 'text', text: 'hi' }]);
+    mockGetHistory.mockReturnValue([{ role: 'user', content: 'hi' }]);
+    await active.execute([{ type: 'text', text: 'hello' }]);
 
     await llm.loadModel('https://example.com/model.litertlm');
 
+    mockGetHistory.mockReturnValue([]);
+    for (const conv of [active, saved]) {
+      mockLiteRTLM.resetConversation.mockClear();
+      await conv.execute([{ type: 'text', text: 'after reload' }]);
+      expect(mockLiteRTLM.resetConversation).toHaveBeenCalledWith(undefined, undefined, undefined, undefined);
+    }
+  });
+
+  it('release() waits for the message that is generating', async () => {
+    const conv = llm.createConversation();
+    let finish!: (reply: string) => void;
+    mockExecute.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+    const reply = conv.execute([{ type: 'text', text: 'hi' }]);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
     mockLiteRTLM.resetConversation.mockClear();
-    await conv.execute([{ type: 'text', text: 'after reload' }]);
-    // Fresh manager state: the conversation re-activates with no seed.
-    expect(mockLiteRTLM.resetConversation).toHaveBeenCalledWith(undefined, undefined, undefined, undefined);
+    const released = conv.release();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(mockLiteRTLM.resetConversation).not.toHaveBeenCalled();
+    finish('hello');
+    await expect(reply).resolves.toBe('hello');
+    await released;
+    expect(mockLiteRTLM.resetConversation).toHaveBeenCalledTimes(1);
   });
 
   it.each(['loadModel', 'unload'] as const)(

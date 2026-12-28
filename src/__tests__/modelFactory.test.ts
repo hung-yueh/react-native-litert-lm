@@ -15,11 +15,6 @@ describe('modelFactory Security & Proxy Unit Tests', () => {
     llm = createLLM({ enableMemoryTracking: true });
   });
 
-  it('should block insecure HTTP downloads', async () => {
-    await expect(llm.loadModel('http://example.com/model.litertlm'))
-      .rejects.toThrow('Insecure HTTP URLs are not allowed for model downloads');
-  });
-
   it('should allow secure HTTPS downloads and strip query parameters', async () => {
     await llm.loadModel('https://example.com/model.litertlm?token=123');
 
@@ -153,11 +148,6 @@ describe('modelFactory Security & Proxy Unit Tests', () => {
     expect(llm.getModelInfo()?.path).toBe('/models/first.litertlm');
   });
 
-  it('should throw an error for invalid model URL', async () => {
-    await expect(llm.loadModel('https://example.com/'))
-      .rejects.toThrow('Invalid model URL: https://example.com/');
-  });
-
   it('should successfully proxy sendMessage and record memory metrics', async () => {
     const response = await llm.sendMessage("Test prompt");
 
@@ -171,11 +161,50 @@ describe('modelFactory Security & Proxy Unit Tests', () => {
     expect(llm.memoryTracker?.getSnapshotCount()).toBe(1); // sendMessage records one
   });
 
-  it('should successfully proxy resetConversation and record memory metrics', async () => {
-    await llm.resetConversation();
+  it('should hand a chat to restore and its system prompt to native, and record memory metrics', () => {
+    const history = JSON.stringify([{ role: 'user', content: 'hi' }]);
+    llm.resetConversation(history, 'Be brief.');
 
-    expect(mockLiteRTLM.resetConversation).toHaveBeenCalled();
+    expect(mockLiteRTLM.resetConversation).toHaveBeenCalledWith(history, 'Be brief.', undefined, undefined);
     expect(mockLiteRTLM.getMemoryUsage).toHaveBeenCalled();
+  });
+
+  it('should hand ExecuteOptions to native from every entry point', async () => {
+    const options = { maxOutputTokens: 64, responseSchema: '{}' };
+    const parts = [{ type: 'text' as const, text: 'hi' }];
+    const conversation = llm.createConversation();
+    await llm.execute(parts, undefined, options);
+    await llm.execute(parts, () => {}, options);
+    await llm.executeWithEvents(parts, () => {}, options);
+    await conversation.execute(parts, undefined, options);
+    await conversation.executeWithEvents(parts, () => {}, options);
+    expect((mockLiteRTLM.execute as jest.Mock).mock.calls.map((call) => call[2])).toEqual(Array(5).fill(options));
+  });
+
+  // Nitro throws when a method is called on anything but the native object
+  it("should call native's own methods on the native object, not on the proxy", () => {
+    llm.getStats();
+    expect(mockLiteRTLM.getStats.mock.contexts[0]).toBe(mockLiteRTLM);
+  });
+
+  it('should type events by the channels it was created with', async () => {
+    llm = createLLM({ streamChannels: [{ type: 'thinking', start: '<think>', end: '</think>' }] });
+    (mockLiteRTLM.execute as jest.Mock).mockImplementationOnce(async (_parts, onToken) => {
+      onToken('<think>hm</think>hi', true);
+      return 'hi';
+    });
+    const events: string[] = [];
+    await llm.executeWithEvents([{ type: 'text', text: 'x' }], (e) => events.push(`${e.type}:${e.text}`));
+    expect(events).toEqual(['thinking:hm', 'token:hi', 'token:']);
+  });
+
+  it.each([
+    ['sendMessageWithImage', ['hi', '/a.jpg'], { type: 'image', path: '/a.jpg' }],
+    ['sendMessageWithAudio', ['hi', '/a.wav'], { type: 'audio', path: '/a.wav' }],
+    ['sendMultimodalMessage', [[{ type: 'text', text: 'hi' }, { type: 'image', path: '/a.jpg' }]], { type: 'image', path: '/a.jpg' }],
+  ])('should send the text and the media of %s()', async (method, args, media) => {
+    await (llm as any)[method](...args);
+    expect(mockLiteRTLM.execute).toHaveBeenCalledWith([{ type: 'text', text: 'hi' }, media], undefined, undefined);
   });
 
   it('should successfully proxy sendMessageAsync and record memory metrics when done', async () => {

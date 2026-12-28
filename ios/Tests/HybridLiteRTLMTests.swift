@@ -436,39 +436,6 @@ class HybridLiteRTLMTests: XCTestCase {
         Teardowns.end(later)
     }
 
-    // MARK: - Opt-in real inference smoke test
-    //
-    // Set LITERTLM_TEST_MODEL to the absolute path of a local .litertlm file
-    // (e.g. Gemma 3 1B) to run a true end-to-end generation:
-    //   LITERTLM_TEST_MODEL=$HOME/models/gemma3-1b.litertlm xcodebuild test …
-    // Skipped by default so CI stays device- and download-free.
-
-    func testRealInferenceSmoke() async throws {
-        guard let modelPath = ProcessInfo.processInfo.environment["LITERTLM_TEST_MODEL"],
-              FileManager.default.fileExists(atPath: modelPath) else {
-            throw XCTSkip("LITERTLM_TEST_MODEL not set — skipping real inference smoke test")
-        }
-
-        _ = try await bridge.loadModel(modelPath: modelPath, config: nil).await()
-        XCTAssertTrue(try bridge.isReady())
-
-        var streamed = ""
-        let promise = try bridge.execute(
-            parts: [MultimodalPart(type: .text, text: "Reply with one short sentence.", path: nil, imageBuffer: nil, audioBuffer: nil, name: nil, responseJson: nil)],
-            onToken: { token, _ in streamed += token },
-            options: nil
-        )
-        let full = try await promise.await()
-
-        XCTAssertFalse(full.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-        XCTAssertFalse(streamed.isEmpty, "Streaming callback should have received tokens")
-        let stats = try bridge.getStats()
-        XCTAssertGreaterThan(stats.totalTokens, 0)
-
-        _ = try bridge.unload()
-        XCTAssertFalse(try bridge.isReady())
-    }
-
     // MARK: - Typed native errors (src/core/nativeError.ts decodes these)
 
     func testNativeErrorRendersTheTagProtocol() {

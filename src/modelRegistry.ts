@@ -209,7 +209,7 @@ export const ModelRegistry = {
           });
         } finally {
           // Before the callers resume, so one that calls again starts a new download
-          if (downloads.get(fileName) === download) downloads.delete(fileName);
+          downloads.delete(fileName);
         }
       })();
       return download.result;

@@ -252,6 +252,11 @@ describe("preflightLoad", () => {
     expect(() => preflightLoad(ok, undefined, { runtimeVersion: "0.18.0" })).not.toThrow();
   });
 
+  it("goes by the engine this package ships when no version is given", () => {
+    const future = normalizeModelInfo("/m/f.litertlm", native({ minRuntimeVersion: "99.0.0" }));
+    expect(() => preflightLoad(future, undefined)).toThrow(expect.objectContaining({ code: "RUNTIME_TOO_OLD" }));
+  });
+
   it("drops speculative decoding for a bundle without a drafter", () => {
     const plain = normalizeModelInfo("/m/plain.litertlm", native({ hasSpeculativeDecoding: false }));
     const pf = preflightLoad(plain, { backend: "cpu", enableSpeculativeDecoding: true });
@@ -533,6 +538,22 @@ describe("createLLM().loadModel runs the bundle pre-flight", () => {
     expect(llm.getModelInfo()?.llm?.supportsThinking).toBe(true);
     await llm.unload();
     expect(llm.getModelInfo()).toBeNull();
+  });
+
+  it.each([
+    [true, "gpu", "gpu"],
+    [false, undefined, "cpu"], // the engine's own default
+  ])("goes by this device's own GPU: %s", async (gpuAvailable, loaded, recommended) => {
+    // In a registry of its own: the device's facts are read once
+    await jest.isolateModulesAsync(async () => {
+      const mocks = require("../__mocks__/react-native-nitro-modules");
+      mocks.mockModelInspector.getDeviceInfo.mockReturnValue({ ...mocks.mockModelInspector.getDeviceInfo(), gpuAvailable });
+      mocks.mockModelInspector.inspect.mockResolvedValue(gemmaLike());
+      await require("../modelFactory").createLLM().loadModel("/m/gemma.litertlm");
+      expect(mocks.mockLiteRTLM.loadModel.mock.calls[0][1]?.backend).toBe(loaded);
+      const inspector = require("../modelInspector");
+      expect(inspector.recommendBackend(await inspector.inspectModel("/m/gemma.litertlm")).backend).toBe(recommended);
+    });
   });
 
   it("passes the caller's config through untouched when nothing needs resolving", async () => {

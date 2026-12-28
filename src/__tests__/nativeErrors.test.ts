@@ -9,7 +9,7 @@ import {
   toLiteRTLMError,
   CANONICAL_STATUS_NAMES,
 } from "../core/nativeError";
-import { LiteRTLMError, MemoryError, isMemoryError } from "../core/errors";
+import { LiteRTLMError, MemoryError, isMemoryError, type LiteRTLMErrorCode } from "../core/errors";
 import { createLLM } from "../modelFactory";
 import { ModelRegistry } from "../modelRegistry";
 import { mockLiteRTLM, mockModelStore } from "../__mocks__/react-native-nitro-modules";
@@ -47,6 +47,29 @@ describe("parseNativeStatus", () => {
       "[LiteRTLM:execute:FAILED_PRECONDITION:MODEL_NOT_LOADED] No model loaded. Call loadModel() first.",
     );
     expect(parsed?.code).toBe("MODEL_NOT_LOADED");
+  });
+
+  // A code added to LiteRTLMErrorCode has to be added here to compile
+  const CODES: Record<LiteRTLMErrorCode, true> = {
+    MEMORY_ESTIMATE_EXCEEDED: true,
+    OUT_OF_MEMORY: true,
+    CONTEXT_FULL: true,
+    MODEL_NOT_FOUND: true,
+    INVALID_MODEL: true,
+    MODEL_NOT_LOADED: true,
+    MODEL_TYPE_MISMATCH: true,
+    RUNTIME_TOO_OLD: true,
+    ENGINE_INIT_FAILED: true,
+    INVALID_CONFIG: true,
+    INVALID_INPUT: true,
+    INFERENCE_FAILED: true,
+    INFERENCE_CANCELLED: true,
+    EMBEDDING_FAILED: true,
+    UNSUPPORTED: true,
+    DOWNLOAD_FAILED: true,
+  };
+  it.each(Object.keys(CODES))("lets native name %s", (code) => {
+    expect(parseNativeStatus(`[LiteRTLM:load:INTERNAL:${code}] x`)?.code).toBe(code);
   });
 
   it("ignores an unknown explicit code and an unknown status name", () => {

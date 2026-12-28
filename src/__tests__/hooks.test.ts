@@ -150,7 +150,7 @@ describe('useModel React Hook Unit Tests', () => {
       undefined,
       undefined,
     );
-    expect(hookResult.result.current.memorySummary).toBeDefined();
+    expect(hookResult.result.current.memorySummary.snapshotCount).toBe(2); // the load and the message
   });
 
   it('runs overlapping generate() calls in turn and stays generating until the last ends', async () => {
@@ -552,6 +552,56 @@ describe('useModel lifecycle races', () => {
     expect(result.current.memoryTracker).not.toBeNull();
   });
 
+  it('loads again for another checksum', async () => {
+    let hookResult: any;
+    await TestRenderer.act(async () => {
+      hookResult = renderHook((props: { sha256: string }) => useModel('/models/a.litertlm', props), {
+        sha256: 'ab'.repeat(32),
+      });
+    });
+    hookResult.rerender({ sha256: 'cd'.repeat(32) });
+    await settle();
+    expect(mockLiteRTLM.loadModel).toHaveBeenCalledTimes(2);
+  });
+
+  it('is not ready while it loads another config', async () => {
+    let hookResult: any;
+    await TestRenderer.act(async () => {
+      hookResult = renderHook((config: { topK: number }) => useModel('/models/a.litertlm', config), { topK: 1 });
+    });
+    expect(hookResult.result.current.isReady).toBe(true);
+    let finish!: () => void;
+    mockLiteRTLM.loadModel.mockImplementationOnce(() => new Promise<void>((resolve) => { finish = resolve; }));
+    hookResult.rerender({ topK: 2 });
+    await settle();
+    expect(hookResult.result.current.isReady).toBe(false);
+    await TestRenderer.act(async () => finish());
+    expect(hookResult.result.current.isReady).toBe(true);
+  });
+
+  it('describes the loaded model and what it needs, and forgets the last warning', async () => {
+    const result = await ready();
+    TestRenderer.act(() => mockLiteRTLM.setMemoryWarningCallback.mock.lastCall![0]('low'));
+    expect(result.current.memoryWarning).toBe('low');
+    mockModelStore.getFileSizeBytes.mockReturnValueOnce(1e9);
+    mockLiteRTLM.getMemoryUsage.mockReturnValueOnce({ ...mockLiteRTLM.getMemoryUsage(), availableMemoryBytes: 8e9 });
+    await TestRenderer.act(async () => { await result.current.load(); });
+    expect(result.current.modelInfo?.path).toBe('/models/a.litertlm');
+    expect(result.current.memoryEstimate?.modelBytes).toBeGreaterThanOrEqual(1e9);
+    expect(result.current.memoryForecast?.contextTokensUsed).toBe(128);
+    expect(result.current.memoryWarning).toBeNull();
+
+    mockLiteRTLM.getContextTokenCount.mockReturnValueOnce(300);
+    await TestRenderer.act(async () => { await result.current.generate('hi'); });
+    expect(result.current.memoryForecast?.contextTokensUsed).toBe(300);
+  });
+
+  it('generate() rejects without a model', async () => {
+    const { result } = renderHook(() => useModel('/models/a.litertlm', { autoLoad: false }));
+    await expect(result.current.generate('hi')).rejects.toThrow('Model not ready');
+    expect(mockLiteRTLM.execute).not.toHaveBeenCalled();
+  });
+
   /** useModel() with its model loaded */
   async function ready() {
     let hookResult: any;
@@ -564,14 +614,18 @@ describe('useModel lifecycle races', () => {
 
   it("a cancelled generate() isn't an error, and the next one clears a failure", async () => {
     const result = await ready();
-    const generate = async (failure?: string) => {
+    const generate = async (failure?: string, code?: string) => {
       if (failure) mockLiteRTLM.execute.mockImplementationOnce(() => Promise.reject(new Error(failure)));
-      await TestRenderer.act(async () => { await result.current.generate('hi').catch(() => {}); });
+      await TestRenderer.act(async () => {
+        const reply = result.current.generate('hi');
+        if (failure) await expect(reply).rejects.toMatchObject({ code });
+        else await reply;
+      });
     };
-    await generate('[LiteRTLM:execute:CANCELLED] The conversation was reset');
+    await generate('[LiteRTLM:execute:CANCELLED] The conversation was reset', 'INFERENCE_CANCELLED');
     expect(result.current).toMatchObject({ error: null, errorCode: null });
-    await generate('[LiteRTLM:execute:INTERNAL] Task failed');
-    expect(result.current).toMatchObject({ error: 'Task failed', errorCode: 'INFERENCE_FAILED' });
+    await generate('[LiteRTLM:execute:INTERNAL] Task failed', 'INFERENCE_FAILED');
+    expect(result.current).toMatchObject({ error: 'Task failed', errorCode: 'INFERENCE_FAILED', isGenerating: false, isReady: true });
     await generate();
     expect(result.current).toMatchObject({ error: null, errorCode: null });
   });
