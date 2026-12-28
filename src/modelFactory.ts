@@ -117,8 +117,8 @@ export type LiteRTLMInstance = Omit<LiteRTLM, "loadModel"> & {
    * The third argument is a download progress callback, or the options of
    * `ModelRegistry.resolveModel()` (`onProgress`, `headers`, `sha256`).
    *
-   * The latest `loadModel()`, `unload()` or `close()` wins: a load still
-   * under way when another is called rejects with `MODEL_NOT_LOADED`.
+   * The latest `loadModel()`, `unload()` or `close()` wins: a load that it
+   * stops or replaces rejects with `MODEL_NOT_LOADED`.
    */
   loadModel: (
     pathOrUrl: string,
@@ -200,7 +200,7 @@ const wellFormedJson = (json: string): string =>
 let engineFreedAt = -Infinity;
 /** An Android GPU driver returns a freed engine's memory up to about a second later (#41). */
 const RECLAIM_MS = 2000;
-/** The last load given to an engine, by any instance. Never rejects. */
+/** Settles once the loads and unloads given to an engine so far, by any instance, are done. Never rejects. */
 let engineLoad: Promise<void> = Promise.resolve();
 
 /**
@@ -228,8 +228,8 @@ export function createLLM(options?: CreateLLMOptions): LiteRTLMInstance {
   let engineBytes = 0;
   let lastBudgetLevel: BudgetLevel = "ok";
   // Moved by loadModel(), unload() and close(). The latest call wins, as it
-  // does in native code: a load that finds this moved rejects, before the
-  // engine loads anything if it was still downloading or reading its bundle
+  // does in native code: a load that finds this moved once it has downloaded
+  // and read its bundle rejects, before the engine loads anything
   let lifecycle = 0;
   let closed = false;
   // Native rejects a message sent before a reset, load, unload or close that
@@ -409,18 +409,16 @@ export function createLLM(options?: CreateLLMOptions): LiteRTLMInstance {
       }
     }
 
-    const assertLatest = () => {
-      if (lifecycle !== thisLoad) {
-        throw new LiteRTLMError(
-          "MODEL_NOT_LOADED",
-          `${modelPath} was not loaded: the instance was ${closed ? "closed" : "unloaded or given another model"} meanwhile.`,
-        );
-      }
-    };
-    assertLatest();
+    const overtaken = () =>
+      new LiteRTLMError(
+        "MODEL_NOT_LOADED",
+        `${modelPath} was not loaded: the instance was ${closed ? "closed" : "unloaded or given another model"} meanwhile.`,
+      );
+    if (lifecycle !== thisLoad) throw overtaken();
     const available = availableForLoad();
     // Native frees the loaded model first, so it is gone even if this load fails
     dropEngine();
+    const thisEngine = engineEpoch;
     const load = native.loadModel(modelPath, effectiveConfig);
     const settled = () => {
       if (native.isReady()) engineBytes = Math.max(0, available - native.getMemoryUsage().availableMemoryBytes);
@@ -430,8 +428,9 @@ export function createLLM(options?: CreateLLMOptions): LiteRTLMInstance {
     await load.catch((e: unknown) => {
       throw toTypedError(e, "load", { modelPath, config: sizingConfig(info, effectiveConfig) });
     });
-    // Native also resolves a load it freed again because a later call won
-    assertLatest();
+    // A later call can end the model just after native has loaded it. One that
+    // hasn't reached native (a load still downloading) leaves it in service.
+    if (engineEpoch !== thisEngine) throw overtaken();
 
     loadedModelPath = modelPath;
     loadedModelFileSize = fileSize;
@@ -733,19 +732,29 @@ export function createLLM(options?: CreateLLMOptions): LiteRTLMInstance {
     defaultConversationOptions = undefined;
   };
 
+  /** Free the engine. The next load, on any instance, waits for that before it reads what is free. */
+  const freeEngine = (): Promise<void> => {
+    dropEngine();
+    const freed = native.unload();
+    const settled = () => {
+      engineFreedAt = Date.now(); // it had to wait for a message's prefill, say
+    };
+    const before = engineLoad;
+    engineLoad = freed.then(settled, settled).then(() => before);
+    return freed;
+  };
+
   // unload(), close() and resetConversation() go straight to native, never
   // through the queue: they must reach the message that is generating.
   const unloadWrapped = async (): Promise<void> => {
     lifecycle++;
-    dropEngine();
-    await native.unload();
-    engineFreedAt = Date.now(); // it had to wait for a message's prefill, say
+    await freeEngine();
     recordMemorySnapshot();
   };
 
   const closeWrapped = (): void => {
     lifecycle++;
-    dropEngine();
+    void freeEngine(); // close() doesn't say when the engine is gone
     closed = true;
     native.close();
   };

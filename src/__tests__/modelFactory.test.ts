@@ -129,6 +129,21 @@ describe('modelFactory Security & Proxy Unit Tests', () => {
     expect(llm.getModelInfo()).toBeNull();
   });
 
+  it('keeps a load whose successor fails before it reaches the engine', async () => {
+    let finishNative!: () => void;
+    mockLiteRTLM.loadModel.mockImplementationOnce(
+      () => new Promise<void>((resolve) => { finishNative = resolve; }),
+    );
+    const load = llm.loadModel('/models/a.litertlm');
+    await new Promise((r) => setTimeout(r, 0)); // the engine is loading now
+    mockModelStore.downloadFile.mockRejectedValueOnce(new Error('HTTP 404'));
+    await expect(llm.loadModel('https://example.com/b.litertlm')).rejects.toMatchObject({ code: 'DOWNLOAD_FAILED' });
+    finishNative();
+
+    await expect(load).resolves.toBeUndefined();
+    expect(llm.getModelInfo()?.path).toBe('/models/a.litertlm');
+  });
+
   it('forgets the previous model when the load that replaces it fails', async () => {
     await llm.loadModel('/models/first.litertlm');
     expect(llm.getModelInfo()).not.toBeNull();

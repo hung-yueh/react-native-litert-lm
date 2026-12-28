@@ -344,6 +344,37 @@ describe("createEmbedder", () => {
     expect(embedder.getModelInfo()?.path).toBe("/m/newer.litertlm");
   });
 
+  it("keeps a load whose successor fails before it reaches the engine", async () => {
+    let finishNative!: () => void;
+    mockEmbedder.loadModel.mockImplementationOnce(
+      () => new Promise<void>((resolve) => { finishNative = resolve; }),
+    );
+    const embedder = createEmbedder();
+    const load = embedder.loadModel("/m/a.litertlm");
+    await new Promise((r) => setTimeout(r, 0)); // the engine is loading now
+    mockModelStore.downloadFile.mockRejectedValueOnce(new Error("HTTP 404"));
+    await expect(embedder.loadModel("https://example.com/b.litertlm")).rejects.toMatchObject({ code: "DOWNLOAD_FAILED" });
+    finishNative();
+
+    await expect(load).resolves.toBeUndefined();
+    expect(embedder.getModelInfo()?.path).toBe("/m/a.litertlm");
+  });
+
+  it("rejects a load that unload() overtook in the engine", async () => {
+    let finishNative!: () => void;
+    mockEmbedder.loadModel.mockImplementationOnce(
+      () => new Promise<void>((resolve) => { finishNative = resolve; }),
+    );
+    const embedder = createEmbedder();
+    const load = embedder.loadModel("/m/a.litertlm");
+    await new Promise((r) => setTimeout(r, 0));
+    await embedder.unload();
+    finishNative(); // native resolves it, then frees the engine
+
+    await expect(load).rejects.toMatchObject({ code: "MODEL_NOT_LOADED" });
+    expect(embedder.getModelInfo()).toBeNull();
+  });
+
   it("forgets the previous model when the load that replaces it fails", async () => {
     const embedder = createEmbedder();
     await embedder.loadModel("/m/first.litertlm");
