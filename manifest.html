@@ -783,27 +783,14 @@ variant with backends [&lt;backends&gt;] has no file (schema requires it)</code>
 
   <h3 id="not-derived">What is not derived from the manifest</h3>
   <p>
-    Two knobs are deliberately left alone:
+    <code>context_length</code> does not seed <code>maxContextTokens</code>.
+    They look like the same number but are different knobs: the manifest value
+    is what the model can address, the package default is a memory ceiling, and
+    quietly raising it to 128K on a phone is the OOM the
+    <a href="memory.html">pre-flight check</a> exists to catch.
+    <code>contextLength</code> is on the resolution for apps that want more,
+    knowingly.
   </p>
-  <ul>
-    <li>
-      <strong><code>context_length</code> does not seed
-      <code>maxContextTokens</code>.</strong> They look like the same number
-      but are different knobs: the manifest value is what the model can
-      address, the package default is a memory ceiling, and quietly raising it
-      to 128K on a phone is the OOM the
-      <a href="memory.html">pre-flight check</a> exists to catch.
-      <code>contextLength</code> is on the resolution for apps that want more,
-      knowingly.
-    </li>
-    <li>
-      <strong><code>streamToolCalls</code> stays off</strong> even when the
-      manifest declares a tool channel. A declared channel says the model
-      <em>can</em> emit tool calls, not that this app wants to handle them, and
-      switching engine behavior on as a side effect of "resolve a URL" would
-      surprise a caller.
-    </li>
-  </ul>
 
   <div class="pager">
     <a href="models.html"><span>Previous</span>Models &amp; registry</a>

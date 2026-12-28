@@ -215,16 +215,10 @@
           <td>LoRA rank of the adapter (must match training). iOS only — Android derives the rank internally.</td>
         </tr>
         <tr>
-          <td><code>streamToolCalls</code></td>
-          <td><code>boolean</code></td>
-          <td><code>false</code></td>
-          <td>Stream tool-call tokens through the token callback as they are generated (LiteRT-LM v0.14+). Content arrives wrapped in channel markers; use <code>executeWithEvents()</code> for typed events. Token-level streaming is iOS only; completed tool calls surface as typed events on both platforms.</td>
-        </tr>
-        <tr>
-          <td><code>toolCallChannelName</code></td>
-          <td><code>string</code></td>
-          <td><code>"tool_call"</code></td>
-          <td>Channel name used to delimit streamed tool-call tokens.</td>
+          <td><code>streamToolCalls</code>, <code>toolCallChannelName</code> <span class="pill dep">deprecated</span></td>
+          <td><code>boolean</code>, <code>string</code></td>
+          <td>—</td>
+          <td>Have no effect, and go in 1.0. A tool call arrives once it is complete, as a <code>toolCall</code> event of <code>executeWithEvents()</code>, on both platforms.</td>
         </tr>
         <tr>
           <td><code>forceLoad</code></td>
@@ -593,12 +587,6 @@ rec.reason;     // why, including any backends it skipped</code></pre>
           <td><span class="yes">✓</span></td>
           <td><span class="no">✗</span></td>
           <td>Android derives the rank internally.</td>
-        </tr>
-        <tr>
-          <td><code>streamToolCalls</code> token-level streaming</td>
-          <td><span class="yes">✓</span></td>
-          <td><span class="no">✗</span></td>
-          <td>On Android the tool call surfaces once complete; still a typed <code>toolCall</code> event.</td>
         </tr>
         <tr>
           <td><code>countTokens()</code></td>
