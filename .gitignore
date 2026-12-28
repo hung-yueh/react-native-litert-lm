@@ -17,6 +17,8 @@ android/app/build/
 ios/build/
 # iOS framework (`pod install` downloads it from the LiteRT-LM release)
 ios/Pods/
+# Where it was up to 0.9.0: old checkouts still have the folder
+ios/Frameworks/
 *.xcworkspace
 
 # Nitrogen generated (can be regenerated)

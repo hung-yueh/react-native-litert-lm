@@ -135,9 +135,9 @@ class HybridModelStore : HybridModelStoreSpec() {
     }
 
     /**
-     * The engine's caches of a model go with it: they take up to three
-     * quarters of its size again, and one kept in memory would hand the old
-     * weights to a new file of the same name.
+     * The engine's caches of a model go with it: they can be nearly as large
+     * as the model, and one kept in memory would hand the old weights to a new
+     * file of the same name.
      */
     private fun deleteEngineCaches(fileName: String) {
         LiteRTLMInitProvider.applicationContext?.cacheDir?.listFiles { _, name ->

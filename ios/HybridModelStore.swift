@@ -48,9 +48,9 @@ public class HybridModelStore: HybridModelStoreSpec_base, HybridModelStoreSpec_p
             .map { (name as NSString).substring(to: $0.range.location) }
     }
 
-    /// The engine's caches of a model go with it: they take up to three
-    /// quarters of its size again, and one kept in memory would hand the old
-    /// weights to a new file of the same name.
+    /// The engine's caches of a model go with it: they can be nearly as large
+    /// as the model, and one kept in memory would hand the old weights to a new
+    /// file of the same name.
     private static func deleteEngineCaches(of fileName: String) {
         let fileManager = FileManager.default
         for name in (try? fileManager.contentsOfDirectory(atPath: modelsDirectory)) ?? []
