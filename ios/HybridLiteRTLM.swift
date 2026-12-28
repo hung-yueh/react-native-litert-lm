@@ -88,7 +88,7 @@ public class HybridLiteRTLM: HybridLiteRTLMSpec_base, HybridLiteRTLMSpec_protoco
     /// the next message reports. Nil without a model.
     private(set) var conversation: Result<OpaquePointer, Error>?
 
-    /// A message with a constraint has run in `conversation`; see `conversation(for:)`.
+    /// A message with a constraint has run in `conversation`; see `conversation(for:epoch:)`.
     private var constrained = false
 
     let modelStore = HybridModelStore()
@@ -391,12 +391,12 @@ public class HybridLiteRTLM: HybridLiteRTLMSpec_base, HybridLiteRTLMSpec_protoco
         }
     }
 
-    /// The body of `loadModel`. A load that a later loadModel(), unload() or
-    /// close() has overtaken puts no engine in service (the JS layer rejects it).
+    /// The body of `loadModel`. A load that a later loadModel(), unload(),
+    /// deleteModel() or close() has overtaken puts no engine in service, and rejects.
     private func load(_ modelPath: String, _ config: LLMConfig?, lifecycle: Int, after teardowns: Int) throws {
         if withSnapshot({ $0.closed }) {
             throw LiteRTLMNativeError(
-                .load, status: "FAILED_PRECONDITION",
+                .load, status: "FAILED_PRECONDITION", code: "MODEL_NOT_LOADED",
                 "This LiteRTLM instance is closed; create a new one with createLLM().")
         }
         freeEngine()
@@ -414,7 +414,10 @@ public class HybridLiteRTLM: HybridLiteRTLMSpec_base, HybridLiteRTLMSpec_protoco
         }
 
         self.config = config
-        guard let engine = try createEngine(modelPath, lifecycle: lifecycle) else { return }
+        let overtaken = LiteRTLMNativeError(
+            .load, status: "CANCELLED", code: "MODEL_NOT_LOADED",
+            "\(modelPath) was not loaded: the model was unloaded or replaced meanwhile.")
+        guard let engine = try createEngine(modelPath, lifecycle: lifecycle) else { throw overtaken }
         engineLock.lock()
         self.engine = engine
         engineLock.unlock()
@@ -425,15 +428,17 @@ public class HybridLiteRTLM: HybridLiteRTLMSpec_base, HybridLiteRTLMSpec_protoco
         }
 
         let attributes = try? FileManager.default.attributesOfItem(atPath: modelPath)
-        withSnapshot { s in
+        let inService: Bool = withSnapshot { s in
             // Overtaken while the engine was created: the call that did it frees the engine next.
-            guard s.lifecycle == lifecycle else { return }
+            guard s.lifecycle == lifecycle else { return false }
             s.isLoaded = true
             s.singleThreaded = config?.singleThreadedExecution ?? false
             s.modelSizeBytes = attributes?[.size] as? Int ?? 0
             // A reset called during the load may bring a transcript; its size is unknown.
             if s.history.isEmpty { s.contextTokens = 0 }
+            return true
         }
+        if !inService { throw overtaken }
     }
 
     /// An engine for `modelPath` as configured, else a progressively more
@@ -681,8 +686,10 @@ public class HybridLiteRTLM: HybridLiteRTLMSpec_base, HybridLiteRTLMSpec_protoco
     /// keeps a message's responseSchema or responseRegex for every later
     /// message that has none (as of 0.21); a clone goes on from the same state
     /// without it.
-    func conversation(for options: ExecuteOptions?) throws -> OpaquePointer {
+    func conversation(for options: ExecuteOptions?, epoch: Int) throws -> OpaquePointer {
         guard let live = conversation else {
+            // Without a model because the load it was sent during was overtaken, say
+            guard withSnapshot({ $0.epoch }) == epoch else { throw Self.conversationEnded }
             throw LiteRTLMNativeError(.execute, status: "FAILED_PRECONDITION", code: "MODEL_NOT_LOADED",
                                       "No model loaded. Call loadModel() first.")
         }
