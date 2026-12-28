@@ -182,7 +182,7 @@
           <td><code>singleThreadedExecution</code> <span class="pill ios">iOS</span></td>
           <td><code>boolean</code></td>
           <td><code>false</code></td>
-          <td>Run the engine on a single thread — for debugging and reproducibility, not speed. The Android Kotlin SDK does not expose it.</td>
+          <td>Run the engine on a single thread — for debugging and reproducibility, not speed. A message can't be cancelled in this mode: a reset, <code>unload()</code> or <code>close()</code> takes effect once it is complete. The Android Kotlin SDK does not expose it.</td>
         </tr>
         <tr>
           <td><code>prefillChunkSize</code> <span class="pill ios">iOS</span></td>
@@ -236,7 +236,7 @@
           <td><code>exactStats</code></td>
           <td><code>boolean</code></td>
           <td><code>false</code></td>
-          <td>Create the engine in benchmark mode, so <code>getStats()</code> reports the engine's own numbers for each message instead of estimates. It can add to the time to the first token — see <a href="inference.html#getstats">getStats()</a>. A conversation needs a reset after a failed message with or without it — see <a href="inference.html#execute">execute()</a>.</td>
+          <td>Create the engine in benchmark mode, so <code>getStats()</code> reports the engine's own numbers for each message instead of estimates. It can add to the time to the first token — see <a href="inference.html#getstats">getStats()</a>.</td>
         </tr>
       </tbody>
     </table>
@@ -587,12 +587,6 @@ rec.reason;     // why, including any backends it skipped</code></pre>
           <td><span class="yes">✓</span></td>
           <td><span class="no">✗</span></td>
           <td>On Android the tool call surfaces once complete; still a typed <code>toolCall</code> event.</td>
-        </tr>
-        <tr>
-          <td><code>getContextTokenCount()</code> after a <code>resetConversation()</code> that gives up waiting for a message it cancelled</td>
-          <td>The new conversation's count</td>
-          <td>-1 until the next message completes</td>
-          <td>On both, a reset that replays a transcript reads -1 until the next message completes, since the engine prefills the transcript with that message; one without a transcript reads the new conversation's count.</td>
         </tr>
         <tr>
           <td>GPU backend</td>

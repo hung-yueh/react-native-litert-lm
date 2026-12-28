@@ -229,6 +229,9 @@ export interface LLMConfig {
    * Run the engine on a single thread — for debugging and reproducibility,
    * not speed.
    *
+   * A message can't be cancelled in this mode: a reset, `unload()` or
+   * `close()` takes effect once it is complete.
+   *
    * @remarks **iOS only** — the Android Kotlin SDK does not expose it.
    */
   singleThreadedExecution?: boolean;
@@ -301,8 +304,7 @@ export interface LLMConfig {
    *
    * Set at load, for every conversation on that engine. Benchmark mode can add
    * to the time to the first token of every message: see "getStats()" in the
-   * docs for what it was measured to cost. A conversation needs a reset after
-   * a failed message with or without it (see `execute()`).
+   * docs for what it was measured to cost.
    *
    * @default false
    */
@@ -652,8 +654,9 @@ export interface LiteRTLM extends HybridObject<{
   ): Promise<void>;
 
   /**
-   * Get the current conversation history.
-   * @returns Array of messages in the conversation.
+   * The conversation's completed turns. A message still being answered isn't
+   * in it, nor one that failed or was cancelled. Empty once its model is
+   * unloaded or replaced.
    */
   getHistory(): Message[];
 
@@ -679,9 +682,8 @@ export interface LiteRTLM extends HybridObject<{
    * `getHistory()` reflects the new transcript at once, and messages sent
    * after this run in the new conversation. A message sent before it that is
    * still generating or waiting to run is cancelled (its promise rejects with
-   * `INFERENCE_CANCELLED`). iOS returns at once and reports a failure to
-   * create the new conversation from the next `execute()`; Android waits up
-   * to 2 s for a cancelled message to return.
+   * `INFERENCE_CANCELLED`). Returns at once; if the new conversation can't be
+   * created, the next `execute()` says why.
    */
   resetConversation(
     historyJson?: string,
@@ -716,19 +718,15 @@ export interface LiteRTLM extends HybridObject<{
   /**
    * Number of tokens held in the conversation KV cache (prompt + history +
    * generated tokens) as of the last completed message — it doesn't move
-   * while one generates. The engine prefills the system prompt and tool
-   * schemas with the first message, so the count includes them from then on:
-   * right after `loadModel()` or a reset, it leaves them out. Returns -1 while
-   * unknown: no model loaded, just after a reset, and until the next message
-   * completes when the reset replays a transcript (the engine prefills it
-   * with that message) or, on Android, gives up waiting for a message it
-   * cancelled.
+   * while one generates. 0 after `loadModel()` or a reset: the engine takes in
+   * the system prompt and tool schemas with the first message, and the count
+   * includes them from then on. Returns -1 while unknown: no model loaded, and
+   * after a reset with a transcript until the next message completes, which
+   * the engine takes the transcript in with.
    *
-   * On Android, since LiteRT-LM 0.20, the count after a streamed reply with
-   * thinking can leave out that reply, which the engine takes in again (without its
-   * thought) after the message completes: it lands with the next message. iOS
-   * waits for it before recording the count, unless another stream on the
-   * same native object is in flight.
+   * On Android the count after a streamed reply with thinking can leave out
+   * that reply, which the engine takes in again (without its thought) after
+   * the message completes: it lands with the next message. iOS waits for it.
    *
    * Combine with `maxContextTokens` to warn before the context window
    * (and its memory) runs out — see `getMemoryForecast()` in the JS API.
@@ -777,12 +775,12 @@ export interface LiteRTLM extends HybridObject<{
    *   `unload()` or `close()` is called before the message finishes.
    *
    * A message that doesn't fit in what is left of the context rejects with
-   * `CONTEXT_FULL`. After any message the engine fails, the conversation's
-   * next message first replays its answered turns into a fresh engine
-   * conversation (one re-prefill): through LiteRT-LM 0.20.1 the engine failed
-   * every later message on a conversation that failed one ("Task failed with
-   * state: 7"). Through `createLLM()`, that is automatic; on the raw native
-   * object, call `resetConversation()` with the history yourself.
+   * `CONTEXT_FULL`, and a shorter one can follow. After most other failures
+   * the engine also fails every later message of that conversation ("Task
+   * failed with state: 7"), so its next message first replays the completed
+   * turns into a fresh one (one re-prefill). Through `createLLM()`, that is
+   * automatic; on the raw native object, call `resetConversation()` with the
+   * history yourself.
    */
   execute(
     parts: MultimodalPart[],

@@ -240,16 +240,6 @@ describe("createLLM types native rejections", () => {
     const err = await llm.sendMessage("hi").catch((e: unknown) => e);
     expect((err as LiteRTLMError).code).toBe("MODEL_NOT_LOADED");
   });
-
-  it("resetConversation rethrows a typed error", () => {
-    const llm = createLLM();
-    mockLiteRTLM.resetConversation.mockImplementationOnce(() => {
-      throw new Error("[LiteRTLM:load:INVALID_ARGUMENT] Invalid initial messages");
-    });
-    expect(() => llm.resetConversation("[{bad")).toThrow(
-      expect.objectContaining({ code: "INVALID_CONFIG" }),
-    );
-  });
 });
 
 describe("ModelRegistry download errors", () => {

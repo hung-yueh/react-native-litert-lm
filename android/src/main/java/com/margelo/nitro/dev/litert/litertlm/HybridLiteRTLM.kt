@@ -590,7 +590,7 @@ class HybridLiteRTLM : HybridLiteRTLMSpec() {
             "execute", "FAILED_PRECONDITION", "MODEL_NOT_LOADED", "No model loaded. Call loadModel() first.",
         )
         var current = live.getOrElse {
-            throw LiteRTLMNativeException.from("execute", "Failed to create the conversation", it)
+            throw LiteRTLMNativeException.from("load", "Failed to create the conversation", it)
         }
         if (constrained && format == null) {
             val clone = current.clone()

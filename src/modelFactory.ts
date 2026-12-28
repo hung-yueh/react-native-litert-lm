@@ -27,7 +27,6 @@ import {
 } from "./core/memoryEstimator";
 import { LiteRTLMError, MemoryError } from "./core/errors";
 import {
-  isContextWindowFull,
   isWrapperRejection,
   toLiteRTLMError,
   type NativePhase,
@@ -427,7 +426,7 @@ export function createLLM(options?: CreateLLMOptions): LiteRTLMInstance {
    * Single JS inference path — always calls native execute(). The token
    * stream still carries native's thought markers (NATIVE_THINKING_CHANNEL).
    */
-  const runExecuteRaw = (
+  const runExecuteRaw = async (
     parts: MultimodalPart[],
     onToken?: TokenCallback,
     options?: ExecuteOptions,
@@ -437,29 +436,19 @@ export function createLLM(options?: CreateLLMOptions): LiteRTLMInstance {
       path: part.path && toLocalPath(part.path),
       responseJson: part.responseJson && wellFormedJson(part.responseJson),
     }));
-
-    const rethrow = (e: unknown): never => {
-      throw toTypedError(e, "execute");
-    };
-    // Native can also throw before it hands back a promise
-    const call = (callback: TokenCallback | undefined): Promise<string> => {
-      try {
-        return native.execute(processedParts, callback, options);
-      } catch (e) {
-        return Promise.reject(e);
-      }
-    };
-    if (onToken) {
-      const wrapped: TokenCallback = (token, done) => {
+    const wrapped: TokenCallback | undefined =
+      onToken &&
+      ((token, done) => {
         onToken(token, done);
         if (done) recordMemorySnapshot();
-      };
-      return call(wrapped).catch(rethrow);
+      });
+    try {
+      const reply = await native.execute(processedParts, wrapped, options);
+      if (!onToken) recordMemorySnapshot();
+      return reply;
+    } catch (e) {
+      throw toTypedError(e, "execute");
     }
-    return call(undefined).then((result: string) => {
-      recordMemorySnapshot();
-      return result;
-    }, rethrow);
   };
 
   /** execute(): the reply's tokens, without the thought text. */
@@ -517,10 +506,9 @@ export function createLLM(options?: CreateLLMOptions): LiteRTLMInstance {
   let conversationsInUse = false;
   let conversationSeq = 0;
   /**
-   * The conversation whose transcript the native context holds; `undefined`
-   * while native resets or loads a model, and after either failed. Then none
-   * does: the next switch replays a saved transcript and saves nothing native
-   * left.
+   * The conversation whose transcript the native context holds. `undefined`
+   * once its model is replaced or freed, and after a message failed: the next
+   * message then replays its conversation's saved transcript.
    */
   let activeConversationId: string | null | undefined = null;
   const savedTranscripts = new Map<string | null, Message[]>();
@@ -553,8 +541,8 @@ export function createLLM(options?: CreateLLMOptions): LiteRTLMInstance {
   /**
    * Give conversation `id` the native context: save the outgoing
    * conversation's transcript, then replay `id`'s with its options (the
-   * default conversation's come from the last manual reset). If native
-   * fails, the error is typed and no conversation holds the context.
+   * default conversation's come from the last manual reset). If native can't,
+   * the next message says so.
    */
   const switchTo = (id: string | null, options?: ConversationOptions) => {
     if (activeConversationId === id) return;
@@ -563,20 +551,13 @@ export function createLLM(options?: CreateLLMOptions): LiteRTLMInstance {
     }
     const transcript = savedTranscripts.get(id) ?? [];
     const switchOptions = id === null ? defaultConversationOptions : options;
-    // Android replaces its transcript before it can fail, so until native
-    // returns, what it holds is no conversation's transcript
-    activeConversationId = undefined;
-    try {
-      native.resetConversation(
-        transcript.length > 0 ? JSON.stringify(transcript) : undefined,
-        switchOptions?.systemPrompt,
-        undefined,
-        supportedSpeculativeDecoding(switchOptions?.speculativeDecoding),
-      );
-    } catch (e) {
-      throw toLiteRTLMError(e, "load");
-    }
     activeConversationId = id;
+    native.resetConversation(
+      transcript.length > 0 ? JSON.stringify(transcript) : undefined,
+      switchOptions?.systemPrompt,
+      undefined,
+      supportedSpeculativeDecoding(switchOptions?.speculativeDecoding),
+    );
   };
 
   /** Conversation `id`'s transcript: native's while it holds the context, else the saved one. */
@@ -584,38 +565,22 @@ export function createLLM(options?: CreateLLMOptions): LiteRTLMInstance {
     activeConversationId === id ? native.getHistory() : (savedTranscripts.get(id) ?? []);
 
   /**
-   * `turns` up to the model's last reply: without the user or tool turns of
-   * a message that got no answer. Android writes those when a message
-   * starts and keeps them when it is cancelled; iOS writes a message's
-   * turns only once it completes.
-   */
-  const answeredTurns = (turns: Message[]): Message[] => {
-    let end = turns.length;
-    while (end > 0 && (turns[end - 1].role === "user" || turns[end - 1].role === "tool")) end--;
-    return end === turns.length ? turns : turns.slice(0, end);
-  };
-
-  /**
-   * After a message the engine failed, its native conversation is dead:
-   * through LiteRT-LM 0.20.1 every later message on it failed at once ("Task
-   * failed with state: 7"), until a reset. Keep the conversation's answered
-   * turns instead, so its next message replays them into a fresh native
-   * conversation (one re-prefill). Three failures leave the native
-   * conversation as it was, and need none of this:
-   * - a cancelled message: whatever cancelled it already replaced the
-   *   native conversation;
+   * After a message the engine failed, every later one in its native
+   * conversation fails too (LiteRT-LM 0.21: "Task failed with state: 7"),
+   * until a reset. So the conversation's next message replays its turns into
+   * a fresh one (one re-prefill, with text placeholders for the images and
+   * audio of earlier turns). Three failures leave the native conversation
+   * usable:
+   * - a cancelled message: whatever cancelled it replaced the conversation;
+   * - a message that doesn't fit the context window, which the engine forgets;
    * - a message native code rejected before the engine saw it (a missing
-   *   file, say): a replay would cost a re-prefill and turn the images and
-   *   audio of earlier turns into text placeholders;
-   * - a message sent into a window that is already full: the engine fails
-   *   it alone, and a replay would fill the window again only to fail too.
+   *   file, say).
    */
   const retireFailedConversation = (e: unknown) => {
     const code = e instanceof LiteRTLMError ? e.code : undefined;
-    if (code === "INFERENCE_CANCELLED" || code === "MODEL_NOT_LOADED") return;
-    if (isWrapperRejection(e) || isContextWindowFull(e)) return;
+    if (code === "INFERENCE_CANCELLED" || code === "CONTEXT_FULL" || isWrapperRejection(e)) return;
     if (activeConversationId === undefined) return;
-    savedTranscripts.set(activeConversationId, answeredTurns(native.getHistory()));
+    savedTranscripts.set(activeConversationId, native.getHistory());
     activeConversationId = undefined;
   };
 
@@ -633,16 +598,7 @@ export function createLLM(options?: CreateLLMOptions): LiteRTLMInstance {
       release = resolve;
     });
     queueLength++;
-    let task: Promise<T>;
-    if (idle) {
-      try {
-        task = Promise.resolve(fn());
-      } catch (e) {
-        task = Promise.reject(e);
-      }
-    } else {
-      task = previous.then(fn);
-    }
+    const task = idle ? fn() : previous.then(fn);
     const settled = () => {
       queueLength--;
       release();
@@ -669,7 +625,7 @@ export function createLLM(options?: CreateLLMOptions): LiteRTLMInstance {
     if (closed) return Promise.reject(closedError());
     const sentEngine = engineEpoch;
     const sentResets = defaultResets;
-    return enqueue(() => {
+    return enqueue(async () => {
       if (sentEngine !== engineEpoch || (id === null && sentResets !== defaultResets)) {
         throw new LiteRTLMError(
           "INFERENCE_CANCELLED",
@@ -678,18 +634,12 @@ export function createLLM(options?: CreateLLMOptions): LiteRTLMInstance {
       }
       check?.();
       if (conversationsInUse || activeConversationId === undefined) switchTo(id, options);
-      const ranOn = engineEpoch;
-      const failed = (e: unknown): never => {
-        if (engineEpoch === ranOn) retireFailedConversation(e);
-        throw e;
-      };
-      let running: Promise<T>;
       try {
-        running = fn();
+        return await fn();
       } catch (e) {
-        return failed(e);
+        if (engineEpoch === sentEngine) retireFailedConversation(e);
+        throw e;
       }
-      return running.catch(failed);
     });
   };
 
@@ -722,17 +672,10 @@ export function createLLM(options?: CreateLLMOptions): LiteRTLMInstance {
         enqueue(async () => {
           if (released) return;
           released = true;
-          try {
-            // If this conversation holds the native context, hand it back to
-            // the default conversation (replaying its transcript, if any)
-            if (activeConversationId === id) switchTo(null);
-          } catch {
-            // Native couldn't (no model loaded, or an unload under way): no
-            // conversation holds the context now, and the next message
-            // replays its own. The handle is released all the same.
-          } finally {
-            savedTranscripts.delete(id);
-          }
+          // If this conversation holds the native context, hand it back to
+          // the default conversation (replaying its transcript, if any)
+          if (activeConversationId === id) switchTo(null);
+          savedTranscripts.delete(id);
         }),
     };
   };
@@ -835,31 +778,20 @@ export function createLLM(options?: CreateLLMOptions): LiteRTLMInstance {
           // too. Other conversations' waiting messages still run.
           defaultResets++;
           // A conversation handle holding the context keeps its turns for its
-          // next message, without the unanswered one this reset cancels
-          if (activeConversationId !== null && activeConversationId !== undefined) {
-            savedTranscripts.set(activeConversationId, answeredTurns(native.getHistory()));
-          }
-          // Switching back to the default conversation replays it with this
-          // reset's options. If native fails, no conversation holds the
-          // context, and the default conversation starts over empty.
-          const supported = supportedSpeculativeDecoding(speculativeDecodingMode ?? speculativeDecoding);
+          // next message. Switching back to the default conversation replays
+          // it with this reset's options.
+          if (activeConversationId) savedTranscripts.set(activeConversationId, native.getHistory());
           savedTranscripts.delete(null);
+          const supported = supportedSpeculativeDecoding(speculativeDecodingMode ?? speculativeDecoding);
           defaultConversationOptions = { systemPrompt, speculativeDecoding: supported };
-          activeConversationId = undefined;
-          let result: void;
-          try {
-            result = target.resetConversation(
-              historyJson && wellFormedJson(historyJson),
-              systemPrompt,
-              undefined,
-              supported,
-            );
-          } catch (e) {
-            throw toLiteRTLMError(e, "load");
-          }
           activeConversationId = null;
+          target.resetConversation(
+            historyJson && wellFormedJson(historyJson),
+            systemPrompt,
+            undefined,
+            supported,
+          );
           recordMemorySnapshot();
-          return result;
         };
       }
 

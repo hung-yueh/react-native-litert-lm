@@ -184,17 +184,6 @@ export function isWrapperRejection(e: unknown): boolean {
   return e instanceof LiteRTLMError && wrapperRejections.has(e);
 }
 
-/**
- * True for a message that failed because the context window was already
- * full ("Max number of tokens reached, the context window is full."). Unlike
- * a message too large for the space left, it leaves the engine's conversation
- * usable (LiteRT-LM 0.19.1): every later message fails the same way, each on
- * its own.
- */
-export function isContextWindowFull(e: unknown): boolean {
-  return e instanceof LiteRTLMError && e.code === "CONTEXT_FULL" && /context window is full/i.test(e.message);
-}
-
 function messageOf(e: unknown): string {
   if (e instanceof Error) return e.message;
   if (typeof e === "string") return e;
@@ -212,8 +201,8 @@ export function toLiteRTLMError(e: unknown, phase: NativePhase): LiteRTLMError {
   const raw = messageOf(e);
   const parsed = parseNativeStatus(raw);
   if (parsed) {
-    // The tag names what failed: on iOS a message also reports the failure of
-    // the reset before it
+    // The tag names what failed: a message also reports the failure of the
+    // reset before it
     const { name, phase: failed, message } = parsed.status;
     const code = parsed.code ?? errorCodeForStatus(name, failed, message);
     const error = new LiteRTLMError(code, message || raw, {
