@@ -202,6 +202,14 @@ const runnable = options.filter((o) =&gt; o.estimate.verdict !== "critical");</c
     <pre><code data-plain>Refusing to load model (&lt;N&gt; MB): &lt;recommendation&gt; Pass { forceLoad: true } to override.</code></pre>
   </div>
   <p>
+    A load over a loaded model counts that model's memory as free, because its
+    engine is freed first, and a model that needs no more than the loaded one
+    is never refused. A refused load leaves the loaded model running. Right
+    after an <code>unload()</code> or <code>close()</code>, the check waits up
+    to 2 seconds for the memory to come back: some Android GPU drivers return
+    it late.
+  </p>
+  <p>
     Catch it with the <code>isMemoryError</code> type guard — the full
     <code>MemoryEstimate</code> is attached, so you can show the math and
     remediate: lower <code>maxContextTokens</code> (the biggest memory lever)
