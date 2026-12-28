@@ -18,7 +18,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Compare pinned vs latest release
         id: compare
@@ -100,7 +100,7 @@ jobs:
             echo "Upstream released **${{ steps.compare.outputs.latest_tag }}**; this package pins **v${{ steps.compare.outputs.pinned }}**."
             echo
             echo "Checklist (see #48 for the pattern):"
-            echo "- [ ] Bump \`litertLm\` versions in package.json (postinstall replaces \`ios/Frameworks\` when the pinned tag changes)"
+            echo "- [ ] Bump \`litertLm\` in package.json: the versions, and \`iosSha256\` (the SHA-256 of CLiteRTLM.xcframework.zip on the release page). The next \`pod install\` then replaces \`ios/Frameworks\`"
             echo "- [ ] Confirm every C symbol \`ios/*.swift\` calls is exported by both framework slices (\`nm -gU\`)"
             echo "- [ ] Review the C API diff below for breaking changes"
             echo "- [ ] Verify the Android Kotlin API (javap the new AAR) and its Kotlin metadata version against the app.plugin.js pin"
