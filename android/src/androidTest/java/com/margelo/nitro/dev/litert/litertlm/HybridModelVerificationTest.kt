@@ -113,17 +113,6 @@ class HybridModelVerificationTest {
         history.forEach { put(JSONObject().put("role", it.role.name.lowercase()).put("content", it.content)) }
     }.toString()
 
-    /** The context token count once it is known (a reset reads it in the background), or -1 after 10 s. */
-    private fun knownContextTokens(llm: HybridLiteRTLM): Double {
-        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
-        var tokens = llm.getContextTokenCount()
-        while (tokens < 0 && System.nanoTime() < deadline) {
-            Thread.sleep(50)
-            tokens = llm.getContextTokenCount()
-        }
-        return tokens
-    }
-
     @Test
     fun verifyModel() {
         val path = modelPath()
@@ -134,7 +123,7 @@ class HybridModelVerificationTest {
         val llm = HybridLiteRTLM()
         try {
             var started = System.nanoTime()
-            llm.loadModelBlocking(path, config())
+            await(llm.loadModel(path, config()))
             println("[verify] $name loaded in ${"%.1f".format((System.nanoTime() - started) / 1e9)}s")
             val loaded = llm.getContextTokenCount()
 
@@ -154,8 +143,8 @@ class HybridModelVerificationTest {
             // Multi-turn memory, from a fresh conversation (a one-word answer just
             // before primes small models to keep answering in one word)
             llm.resetConversation(null, null, null, null)
-            val reset = knownContextTokens(llm)
-            assertTrue("context tokens after a reset: $reset", reset >= 0)
+            val reset = llm.getContextTokenCount()
+            assertEquals("context tokens after a reset", 0.0, reset, 0.0)
             ask(llm, "My favorite color is teal. Please remember it.", options(maxOutputTokens = 48.0))
             val afterReset = llm.getContextTokenCount()
             println("[verify] context tokens after a reset $reset, after its first message $afterReset")
@@ -167,7 +156,6 @@ class HybridModelVerificationTest {
             // A reset that replays the transcript: the engine prefills it with the
             // next message, so the count stays unknown until that one completes.
             llm.resetConversation(transcriptJson(llm.getHistory()), null, null, null)
-            Thread.sleep(1_000)
             val replayed = llm.getContextTokenCount()
             val again = ask(llm, "What is my favorite color? Answer with one word.")
             val afterReplay = llm.getContextTokenCount()
@@ -214,7 +202,7 @@ class HybridModelVerificationTest {
         )
         val agent = HybridLiteRTLM()
         try {
-            agent.loadModelBlocking(path, config(tools = arrayOf(weather)))
+            await(agent.loadModel(path, config(tools = arrayOf(weather))))
             val call = ask(agent, "What is the weather in Paris right now? Use the tool.")
             println("[verify] tool call: $call")
             if (call.contains("<tool_call>")) {

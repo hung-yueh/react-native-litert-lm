@@ -31,13 +31,6 @@ class ToolMessagesTest {
     )
 
     @Test
-    fun historyKeepsEveryArgument() {
-        val nitro = listOf(call).toNitroToolCalls()!!.single()
-        assertEquals("order", nitro.name)
-        assertEquals(arguments, JsonParser.parseString(nitro.argumentsJson))
-    }
-
-    @Test
     fun markerKeepsEveryArgument() {
         val (text, calls) = splitToolCallMarkers(serializeToolCallMarkers(listOf(call)))
         assertEquals("", text)

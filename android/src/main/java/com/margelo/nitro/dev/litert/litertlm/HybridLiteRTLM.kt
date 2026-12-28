@@ -5,63 +5,49 @@
 
 package com.margelo.nitro.dev.litert.litertlm
 
-import android.util.Log
-import android.os.Debug
 import android.app.ActivityManager
+import android.content.ComponentCallbacks2
 import android.content.Context
-import java.util.Collections
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicReference
-import java.util.concurrent.locks.ReentrantLock
-import kotlin.concurrent.thread
-import kotlin.concurrent.withLock
+import android.content.res.Configuration
+import android.os.Debug
+import android.util.Log
 import androidx.annotation.Keep
-import androidx.annotation.VisibleForTesting
 import com.facebook.proguard.annotations.DoNotStrip
-import dev.litert.litertlm.LiteRTLMInitProvider
 import com.google.ai.edge.litertlm.BenchmarkInfo
-import com.google.ai.edge.litertlm.Engine
-import com.google.ai.edge.litertlm.Conversation
-import com.google.ai.edge.litertlm.EngineConfig
-import com.google.ai.edge.litertlm.ExperimentalApi
-import com.google.ai.edge.litertlm.ConversationConfig
-import com.google.ai.edge.litertlm.SamplerConfig
-import com.margelo.nitro.dev.litert.litertlm.Backend
-import com.margelo.nitro.dev.litert.litertlm.GenerationStats
-import com.margelo.nitro.dev.litert.litertlm.HybridLiteRTLMSpec
-import com.margelo.nitro.dev.litert.litertlm.LLMConfig
-import com.margelo.nitro.dev.litert.litertlm.Message
-import com.margelo.nitro.dev.litert.litertlm.Role
-import com.margelo.nitro.core.Promise
 import com.google.ai.edge.litertlm.Content
 import com.google.ai.edge.litertlm.Contents
+import com.google.ai.edge.litertlm.Conversation
+import com.google.ai.edge.litertlm.ConversationConfig
+import com.google.ai.edge.litertlm.Engine
+import com.google.ai.edge.litertlm.EngineConfig
+import com.google.ai.edge.litertlm.ExperimentalApi
 import com.google.ai.edge.litertlm.LoraConfig
-import com.google.ai.edge.litertlm.NoRepeatNgramConfig
 import com.google.ai.edge.litertlm.OpenApiTool
-import com.google.ai.edge.litertlm.RepetitionPenaltyConfig
 import com.google.ai.edge.litertlm.ResponseFormat
+import com.google.ai.edge.litertlm.SamplerConfig
 import com.google.ai.edge.litertlm.SuppressTokensConfig
-import com.google.ai.edge.litertlm.ThinkingConfig
+import com.google.ai.edge.litertlm.ToolProvider
 import com.google.ai.edge.litertlm.tool
+import com.margelo.nitro.core.Promise
+import dev.litert.litertlm.LiteRTLMInitProvider
 import org.json.JSONException
 import org.json.JSONObject
-import com.google.ai.edge.litertlm.ToolProvider
-import android.content.ComponentCallbacks2
-import android.content.res.Configuration
 import java.io.File
+import java.lang.ref.WeakReference
+import java.util.UUID
+import kotlin.concurrent.thread
 
-
-
-// Alias to avoid confusion with our generated Message type
-// Alias to avoid confusion
+// Not to be confused with our generated Message type
 typealias LiteRTMessage = com.google.ai.edge.litertlm.Message
-
-
 
 /**
  * Kotlin implementation of LiteRTLM using the LiteRT-LM Android SDK.
  * This class bridges between React Native (via Nitro) and the Google LiteRT-LM Engine.
+ *
+ * Everything that uses the engine runs on [worker], in call order. A call that
+ * ends a conversation (a reset, a load, unload(), close()) switches what JS
+ * sees at once, cancels a message still generating and queues the rest, so no
+ * call waits for the engine. The iOS class works the same way.
  */
 @DoNotStrip
 @Keep
@@ -69,7 +55,6 @@ class HybridLiteRTLM : HybridLiteRTLMSpec() {
 
     companion object {
         private const val TAG = "HybridLiteRTLM"
-        private val initLock = Any()
         private val MEDIA = setOf(PartType.IMAGE, PartType.AUDIO)
 
         /** getStats() with no message completed in the live conversation. */
@@ -219,10 +204,7 @@ class HybridLiteRTLM : HybridLiteRTLMSpec() {
             override fun execute(paramsJsonString: String): String = "{}"
         })
 
-        /**
-         * Initialize the native library.
-         * Must be called from Application.onCreate() to register the HybridObject.
-         */
+        @Deprecated("The library initializes itself; this will be removed in 1.0.")
         fun initialize() {
             try {
                 // Call generated internal OnLoad to load the library
@@ -237,69 +219,57 @@ class HybridLiteRTLM : HybridLiteRTLMSpec() {
         LiteRTLMRegistry.register(this)
     }
 
-    // LiteRT-LM Engine and Conversation, and the generations running on them.
-    // Guarded by stateLock: a reset swaps the conversation on the JS thread,
-    // messages generate on Promise workers, and a teardown frees both on a
-    // background thread. Nothing holds it while waiting except
-    // generationEnded.await(), which releases it.
-    private val stateLock = ReentrantLock()
-    private val generationEnded = stateLock.newCondition()
-    private var engine: Engine? = null
-    /** Written under stateLock; volatile so getContextTokenCount() can read it without the lock. */
-    @Volatile
-    private var conversation: Conversation? = null
-    private var generationsRunning = 0
-    /** The conversation the latest message started in; a reset's count read records nothing once one has. */
-    private var messageStartedIn: Conversation? = null
+    private val worker = EngineWorker("litert-engine")
+
+    // ── What JS sees: guarded by [state] ────────────────────────────────────
+
     /**
-     * Out of service but maybe still generating (a cancelled message returning).
-     * Closed once no generation runs: the SDK's close() frees native state at
-     * once, even under a send in progress.
+     * Held for moments only, so the JS thread can take it: cancelProcess(),
+     * which doesn't wait, is the only engine call made under it.
      */
-    private val retiredConversations = mutableListOf<Conversation>()
-    /** Moves on load, unload, close and memory release; a load superseded meanwhile installs nothing. */
-    private var lifecycle = 0
+    private val state = Any()
 
     @Volatile
     private var isClosed = false
 
-    /** What isReady() reports: set when a load installs its engine, cleared the moment unload() or close() is called. */
-    @Volatile
+    /** A model is loaded and nothing has been called since that ends it. */
     private var ready = false
 
-    private val modelStore = HybridModelStore()
+    /** Moves whenever the conversation ends; a message sent before that doesn't run, or is cancelled. */
+    private var epoch = 0
+
+    /** Moves whenever the model ends; a load that another call has overtaken isn't put in service. */
+    private var lifecycle = 0
+
+    /** The completed turns. Replaced, never changed, so a reader needs no copy. */
+    private var history: List<Message> = emptyList()
+
+    /** The last completed message's, zeros without one. */
+    private var stats = NO_STATS
+
+    /** Tokens in the conversation as of its last completed message, -1 when unknown. */
+    private var contextTokens = -1.0
+
+    /** The model of the latest loadModel(). */
     private var loadedModelPath: String? = null
 
-    // Conversation history for getHistory()
-    // Synchronized to prevent ConcurrentModificationException: history is
-    // written from Promise.parallel workers and sendMessageAsync SDK callbacks,
-    // and read from getHistory() which may be called from the JS thread.
-    private val history: MutableList<Message> = Collections.synchronizedList(mutableListOf())
+    /** The conversation a message is running in, from just before it is sent until it has returned. */
+    private var generating: Conversation? = null
 
-    /**
-     * What getStats() reports: the last completed message's stats, with the
-     * conversation it ran in. They count only while that conversation is the
-     * live one, so after a reset, unload(), close() or a new load getStats()
-     * reads zeros until the next message completes, as on iOS. Written without
-     * stateLock, like [contextTokens].
-     */
-    private val lastStats = AtomicReference<Pair<Conversation, GenerationStats>?>(null)
+    // ── The engine: used on [worker] only ───────────────────────────────────
 
-    /**
-     * What getContextTokenCount() reports: a token count read from the engine
-     * after a load, after a reset and after each completed message, with the
-     * conversation it was read from. It counts only while that conversation is
-     * the live one, so a reset reads as -1 (unknown) until the new
-     * conversation's count lands, and an unload or new load as -1. Written
-     * without stateLock: a streamed message's last callback runs on the SDK's thread.
-     */
-    private val contextTokens = AtomicReference<Pair<Conversation, Double>?>(null)
+    private var engine: Engine? = null
+
+    /** The live conversation, or why the last reset couldn't create one. Null without a model. */
+    private var conversation: Result<Conversation>? = null
+
+    /** A message with a response format has run in [conversation]; see [conversationFor]. */
+    private var constrained = false
 
     /**
      * The latest load's config. A setting it leaves out takes its default where
      * it is used, so no load inherits one from the load before it.
      */
-    @Volatile
     private var config: LLMConfig? = null
 
     /**
@@ -315,293 +285,121 @@ class HybridLiteRTLM : HybridLiteRTLMSpec() {
 
     /** Size of the loaded model file in bytes (0 when unloaded). */
     @Volatile
-    private var loadedModelSizeBytes: Long = 0L
-
-    /** OS memory-pressure listener registered on the application context, under callbackLock. */
-    private val callbackLock = Any()
-    @Volatile
-    private var memoryWarningCallback: ((MemoryWarningLevel, MemoryUsage) -> Unit)? = null
-    private var componentCallbacks: ComponentCallbacks2? = null
+    private var loadedModelSizeBytes = 0L
 
     override val memorySize: Long
         get() = loadedModelSizeBytes
 
-    // -------------------------------------------------------------------------
-    // loadModel - Initialize LiteRT-LM Engine and Conversation
-    // -------------------------------------------------------------------------
-    override fun loadModel(modelPath: String, config: LLMConfig?): Promise<Unit> {
-        // Taken on the calling thread: an unload() or close() called after this
-        // supersedes the load, and the load waits for engines freed before it.
-        val loadLifecycle = nextLifecycle()
-        val teardownsBefore = Teardowns.mark()
-        return Promise.parallel { loadModelBlocking(modelPath, config, loadLifecycle, teardownsBefore) }
-    }
+    private val modelStore = HybridModelStore()
 
-    private fun nextLifecycle(): Int = stateLock.withLock { ++lifecycle }
-
-    private fun closedError() = LiteRTLMNativeException(
-        "load", "FAILED_PRECONDITION", null,
-        "This LiteRTLM instance is closed; create a new one with createLLM().",
-    )
+    // ── Calls that end the model or the conversation ────────────────────────
 
     /**
-     * The body of [loadModel], run on a Promise worker. Internal so on-device
-     * tests can observe the typed failure without Promise/JSI plumbing.
+     * A conversation of [transcript], as JS sees it. The engine's follows on
+     * [worker]; a message still generating is cancelled. Call with [state] held.
      */
-    internal fun loadModelBlocking(
-        modelPath: String,
-        config: LLMConfig?,
-        loadLifecycle: Int = nextLifecycle(),
-        teardownsBefore: Long = Teardowns.mark(),
-    ) {
-        if (isClosed) throw closedError()
-        // An engine closed before this load was called may still be on its way
-        // out (close() frees it on a background thread); don't hold both.
-        Teardowns.await(teardownsBefore)
-        // Serialize initialization to prevent OOM from concurrent loads
-        synchronized(initLock) {
-            if (isClosed) throw closedError()
+    private fun startConversation(transcript: List<Message>, tokens: Double) {
+        epoch++
+        history = transcript
+        stats = NO_STATS
+        contextTokens = tokens
+        cancelGeneration()
+    }
 
-            Log.i(TAG, "loadModel: $modelPath")
+    /** No model, as JS sees it. Call with [state] held, and queue what replaces or frees the engine. */
+    private fun endModel(transcript: List<Message> = emptyList()) {
+        lifecycle++
+        ready = false
+        loadedModelPath = null
+        startConversation(transcript, tokens = -1.0)
+    }
 
-            // Clean up existing resources
-            // We call internal cleanup that doesn't set isClosed
-            cleanupInternal()
-
-            this.config = config
-            val backend = config?.backend ?: Backend.CPU
-            // prefillChunkSize / loraRank / gpu.metalResidencySet /
-            // singleThreadedExecution are iOS-only: the Kotlin SDK does not
-            // expose them (see LLMConfig docs).
-            if (config?.streamToolCalls == true) {
-                Log.w(TAG, "streamToolCalls (mid-generation channel streaming) is not " +
-                    "wired on Android yet. Completed tool calls ARE surfaced as typed " +
-                    "toolCall events when generation finishes; only token-by-token " +
-                    "tool-call streaming is iOS-only for now.")
-            }
-
-            // A missing file would otherwise burn through every engine
-            // attempt below and surface as a generic creation failure.
-            if (!File(modelPath).exists()) {
-                throw LiteRTLMNativeException(
-                    "load", "NOT_FOUND", "MODEL_NOT_FOUND", "Model file not found: $modelPath",
-                )
-            }
-
-            try {
-                // Early GPU hardware check: LiteRT-LM's GPU delegate needs an
-                // OpenCL driver, which most Samsung/Qualcomm devices lack. Only a
-                // warning — the fallback chain below handles it.
-                if (backend == Backend.GPU) {
-                    if (!GpuProbe.openCLAvailable()) {
-                        Log.w(TAG, "OpenCL library not found — GPU backend will likely fail, fallback chain will attempt CPU")
-                    } else {
-                        Log.i(TAG, "OpenCL library found — GPU backend is available")
-                    }
-                }
-
-                // Encoders come from the bundle's own metadata (LiteRT-LM 0.18
-                // ModelInfo): with `multimodal` unset, every encoder the bundle has
-                // loads, each on the backend the bundle declares (Gemma 4 E2B: CPU
-                // for both). `multimodal: false` keeps the engine text-only. Only
-                // when the metadata is unreadable does 0.7's file-name default
-                // apply; that fallback is deprecated and goes in 1.0.
-                val plan = ModelBundle.encoderPlan(modelPath)
-                val wantEncoders = config?.multimodal ?: (plan != null || legacyMultimodalHint(modelPath))
-                // Unreadable metadata (older bundles): 0.7's choice — GPU vision, CPU audio.
-                val visionBackend = if (!wantEncoders) null else if (plan == null) Backend.GPU else plan.vision
-                val audioBackend = if (!wantEncoders) null else if (plan == null) Backend.CPU else plan.audio
-                if (config?.multimodal == true && plan != null && plan.vision == null && plan.audio == null) {
-                    Log.w(TAG, "multimodal: true, but this bundle has no vision or audio encoder — loading text-only")
-                }
-
-                // Get cache directory from application context
-                val cacheDirectory = LiteRTLMInitProvider.applicationContext?.cacheDir?.absolutePath
-                Log.i(TAG, "Using cache directory: $cacheDirectory")
-
-                // The SDK's own reason for the most recent failed attempt.
-                var lastEngineError: Throwable? = null
-
-                // Helper: attempt engine creation with given backends, return null on failure
-                fun tryCreateEngine(
-                    mainBackend: com.google.ai.edge.litertlm.Backend,
-                    visionBackend: com.google.ai.edge.litertlm.Backend?,
-                    audioBackend: com.google.ai.edge.litertlm.Backend?
-                ): Engine? {
-                    return try {
-                        // Each encoder independently: a vision-only bundle keeps vision.
-                        val cfg = EngineConfig(
-                            modelPath = modelPath,
-                            backend = mainBackend,
-                            visionBackend = visionBackend,
-                            audioBackend = audioBackend,
-                            maxNumTokens = (config?.maxContextTokens ?: config?.legacyMaxTokens)?.toInt() ?: 4096,
-                            cacheDir = cacheDirectory,
-                            activationDataType = config?.activationDataType?.toSdk(),
-                            // Per engine since LiteRT-LM 0.19 (was a process-wide flag)
-                            speculativeDecodingConfig = speculativeDecodingModeOf(
-                                config?.speculativeDecodingMode, config?.enableSpeculativeDecoding,
-                            ).toSdkConfig(),
-                        )
-                        // Process-wide SDK flags, set for this creation only.
-                        EngineFlags.forEngine(
-                            maxVisionTokensPerImage = config?.maxVisionTokensPerImage?.toInt(),
-                            benchmark = config?.exactStats ?: false,
-                        ) { Engine(cfg).also { it.initialize() } }
-                    } catch (e: Exception) {
-                        Log.w(TAG, "Engine creation failed with backend $mainBackend: ${e.message}")
-                        lastEngineError = e
-                        null
-                    }
-                }
-
-                // Map our Backend enum to LiteRT-LM Backend sealed class
-                val lmBackend = when (backend) {
-                    Backend.GPU -> com.google.ai.edge.litertlm.Backend.GPU()
-                    Backend.NPU -> {
-                        Log.i(TAG, "NPU backend requested - requires hardware support")
-                        com.google.ai.edge.litertlm.Backend.NPU()
-                    }
-                    else -> com.google.ai.edge.litertlm.Backend.CPU()
-                }
-
-                Log.i(TAG, "Backend config: main=$lmBackend, vision=${visionBackend ?: "none"}, audio=${audioBackend ?: "none"}")
-
-                if (isClosed) return@synchronized
-
-                // The requested configuration first, then progressively more
-                // conservative CPU ones — each distinct attempt tried once, and
-                // never with an encoder the caller didn't ask for or the bundle lacks.
-                val requested = Attempt(backend, visionBackend, audioBackend)
-                val attempts = listOf(
-                    requested,
-                    Attempt(Backend.CPU, visionBackend, audioBackend), // keep the encoders' backends
-                    Attempt(Backend.CPU, visionBackend?.let { Backend.CPU }, audioBackend?.let { Backend.CPU }), // all CPU
-                    Attempt(Backend.CPU, null, null), // text only
-                ).distinct()
-
-                var eng: Engine? = null
-                for ((index, attempt) in attempts.withIndex()) {
-                    if (index == 1) Log.w(TAG, "${backend.name} engine failed — trying the CPU fallbacks")
-                    eng = tryCreateEngine(attempt.main.toSdk(config?.numThreads?.toInt()), attempt.vision?.toSdk(), attempt.audio?.toSdk())
-                    if (eng != null) {
-                        hasVisionEncoder = attempt.vision != null
-                        hasAudioEncoder = attempt.audio != null
-                        if (index > 0) Log.w(TAG, "Loaded with the fallback: $attempt")
-                        break
-                    }
-                }
-
-                // Report the last attempt (the most permissive config): if even
-                // CPU text-only failed, its reason is the real one.
-                val created = eng ?: throw LiteRTLMNativeException.from(
-                    "load",
-                    "Failed to create the engine — tried ${backend.name.lowercase()}, then the CPU fallbacks",
-                    lastEngineError ?: IllegalStateException("no engine was created"),
-                )
-                Log.i(TAG, "Engine created and initialized successfully")
-
-                val conv = try {
-                    newConversation(created)
-                } catch (e: Exception) {
-                    created.close()
-                    throw e
-                }
-                Log.i(TAG, "Conversation created successfully")
-                val tokens = tokenCount(conv)
-                val installed = stateLock.withLock {
-                    // An unload() or close() called during the load wins.
-                    if (isClosed || lifecycle != loadLifecycle) return@withLock false
-                    engine = created
-                    conversation = conv
-                    contextTokens.set(conv to tokens)
-                    ready = true
-                    true
-                }
-                if (!installed) {
-                    Log.i(TAG, "loadModel: superseded by a later unload/close/load — freeing what it loaded")
-                    closeQuietly(conv)
-                    created.close()
-                    hasVisionEncoder = false
-                    hasAudioEncoder = false
-                    return@synchronized
-                }
-                loadedModelPath = modelPath
-                loadedModelSizeBytes = try { File(modelPath).length() } catch (_: Exception) { 0L }
-
-            } catch (e: Exception) {
-                Log.e(TAG, "Failed to load model: ${e.message}", e)
-                // Clean up partial state so isReady() returns false
-                cleanupInternal()
-                throw LiteRTLMNativeException.from("load", "Failed to load the model", e)
+    /**
+     * Cancels the message that is running, if any. The engine drops a cancel
+     * that comes while it has no task for the message (it is still preparing
+     * the input, or between taking that in and answering), so this repeats it
+     * until the message has returned. Call with [state] held.
+     */
+    private fun cancelGeneration() {
+        val target = generating ?: return
+        thread(name = "litert-cancel", isDaemon = true) {
+            while (synchronized(state) { (generating === target).also { if (it) target.cancelProcess() } }) {
+                Thread.sleep(50)
             }
         }
     }
 
-    // Legacy inference — shapes mirror src/inferenceRouting.ts; JS createLLM routes via execute.
-    override fun sendMessage(message: String): Promise<String> =
-        execute(parts = arrayOf(MultimodalPartFactories.textPart(message)), onToken = null, options = null)
-
-    override fun sendMessageAsync(message: String, onToken: (String, Boolean) -> Unit): Promise<Unit> =
-        executeVoid(parts = arrayOf(MultimodalPartFactories.textPart(message)), onToken = onToken)
-
-    // -------------------------------------------------------------------------
-    // Multimodal methods
-    // -------------------------------------------------------------------------
-
-    override fun sendMessageWithImage(message: String, imagePath: String): Promise<String> =
-        execute(
-            parts = arrayOf(MultimodalPartFactories.textPart(message), MultimodalPartFactories.imagePart(imagePath)),
-            onToken = null,
-            options = null,
-        )
-
-    override fun sendMessageWithImageAsync(message: String, imagePath: String, onToken: (String, Boolean) -> Unit): Promise<Unit> =
-        executeVoid(
-            parts = arrayOf(MultimodalPartFactories.textPart(message), MultimodalPartFactories.imagePart(imagePath)),
-            onToken = onToken,
-        )
-
-    override fun downloadModel(url: String, fileName: String, onProgress: ((Double) -> Unit)?): Promise<String> {
-        return modelStore.downloadFile(url, fileName, "{}", "", onProgress ?: {})
+    override fun loadModel(modelPath: String, config: LLMConfig?): Promise<Unit> = synchronized(state) {
+        endModel()
+        loadedModelPath = modelPath
+        val number = lifecycle
+        val teardownsBefore = Teardowns.mark()
+        worker.run { load(modelPath, config, number, teardownsBefore) }
     }
 
-    override fun deleteModel(fileName: String): Promise<Unit> {
-        return Promise.parallel {
-            modelStore.deleteFile(fileName)
-            val currentlyLoadedName = loadedModelPath?.substringAfterLast("/")?.lowercase()
-            if (currentlyLoadedName != null && currentlyLoadedName == fileName.lowercase()) {
-                if (stateLock.withLock { engine } != null) {
-                    cleanupInternal()
-                }
-                // The backing file is gone — clear the stale path even if no
-                // engine was live (cleanupInternal handles the loaded case).
-                loadedModelPath = null
-            }
+    /** Reports not-ready and cancels a message still generating at once; resolves once the engine is freed. */
+    override fun unload(): Promise<Unit> = synchronized(state) {
+        endModel()
+        teardown()
+    }
+
+    /** Like [unload], for good. */
+    override fun close() {
+        clearMemoryWarningCallback()
+        synchronized(state) {
+            isClosed = true
+            endModel()
+            teardown()
         }
     }
 
-    override fun sendMessageWithAudioAsync(message: String, audioPath: String, onToken: (String, Boolean) -> Unit): Promise<Unit> =
-        executeVoid(
-            parts = arrayOf(MultimodalPartFactories.textPart(message), MultimodalPartFactories.audioPart(audioPath)),
-            onToken = onToken,
-        )
-
-    override fun sendMessageWithAudio(message: String, audioPath: String): Promise<String> =
-        execute(
-            parts = arrayOf(MultimodalPartFactories.textPart(message), MultimodalPartFactories.audioPart(audioPath)),
-            onToken = null,
-            options = null,
-        )
-
-    // -------------------------------------------------------------------------
-    // Helpers
-    // -------------------------------------------------------------------------
-    override fun getHistory(): Array<Message> {
-        // Synchronized list requires manual sync for iteration/copy
-        synchronized(history) {
-            return history.toTypedArray()
+    /**
+     * Called by [LiteRTLMRegistry] on a genuine OS memory emergency. Frees the
+     * engine but — unlike [close] — leaves the instance open, its transcript
+     * readable and the memory-warning subscription registered, so the app can
+     * recover with loadModel(). The app still observes the event: the registry's
+     * component callback was registered at process start (before any JS could
+     * call setMemoryWarningCallback), so the per-instance callback fires after
+     * this release and reports the same trim event as CRITICAL.
+     */
+    internal fun releaseUnderMemoryPressure() {
+        synchronized(state) {
+            if (!ready) return
+            Log.w(TAG, "Releasing engine under memory pressure (instance stays reloadable)")
+            endModel(history)
+            teardown()
         }
+    }
+
+    /**
+     * Frees the engine once the work queued before this is done, then runs
+     * [after]. A load called from now on, on any instance, waits for the
+     * engine to be gone. Call with [state] held: a load of this instance that
+     * came between the ticket and the queue would wait for itself.
+     */
+    private fun teardown(after: () -> Unit = {}): Promise<Unit> {
+        val ticket = Teardowns.begin()
+        return worker.run {
+            freeEngine(ticket)
+            after()
+        }
+    }
+
+    private fun freeEngine(ticket: Long) = try {
+        freeEngine()
+    } finally {
+        Teardowns.end(ticket)
+    }
+
+    /**
+     * Frees the engine of an instance that JS dropped without close(), on a
+     * thread of its own: Android 8 to 12 shuts a dropped thread pool down.
+     */
+    protected fun finalize() {
+        clearMemoryWarningCallback()
+        if (engine == null) return
+        val ticket = Teardowns.begin()
+        thread(name = "litert-finalize") { freeEngine(ticket) }
     }
 
     override fun resetConversation(
@@ -611,272 +409,426 @@ class HybridLiteRTLM : HybridLiteRTLMSpec() {
         speculativeDecodingMode: SpeculativeDecodingMode?,
     ) {
         val transcript = parseTranscript(historyJson)
-        val fresh = stateLock.withLock {
-            // A message still generating is cancelled and given up to 2 s to
-            // return, so its last history write lands before the reset below.
-            // (A load finishing during that wait installs its own conversation;
-            // that one is replaced too.)
-            do {
-                retireConversationLocked(timeoutMs = 2_000)
-            } while (conversation != null)
-            synchronized(history) {
-                history.clear()
-                // Mirror the replayed transcript into the wrapper's own history so
-                // getHistory() stays truthful for the restored conversation.
-                history.addAll(transcript)
-            }
-            // Not ready: nothing loaded, a load still running, or unload()/close() called.
-            val eng = engine?.takeIf { ready } ?: throw notLoaded()
-            newConversation(
-                eng,
-                transcript = transcript,
-                systemPromptOverride = systemPrompt,
-                speculativeDecoding = speculativeDecodingModeOf(speculativeDecodingMode, speculativeDecoding),
-            ).also { conversation = it }
+        val speculative = speculativeDecodingModeOf(speculativeDecodingMode, speculativeDecoding)
+        val reset = synchronized(state) {
+            // The engine takes a transcript in with the next message; what it holds is unknown until then.
+            startConversation(transcript, if (ready && transcript.isEmpty()) 0.0 else -1.0)
+            epoch
         }
-        // The engine prefills a replayed transcript with the next message, so it
-        // would count 0 until then: the count stays unknown (-1) until that
-        // message completes. Without one, read it off the JS thread, as the
-        // engine answers only while no message is prefilling or decoding.
-        if (transcript.isEmpty()) readContextTokensInBackground(fresh)
-    }
-
-    override fun isReady(): Boolean = ready
-
-    override fun getStats(): GenerationStats {
-        val (counted, stats) = lastStats.get() ?: return NO_STATS
-        return if (counted === conversation) stats else NO_STATS
-    }
-
-    override fun getMemoryUsage(): MemoryUsage = processMemoryUsage()
-
-
-    /** Tokens in the conversation's KV cache as of its last completed message (-1 when unknown). */
-    override fun getContextTokenCount(): Double {
-        val (counted, tokens) = contextTokens.get() ?: return -1.0
-        return if (counted === conversation) tokens else -1.0
-    }
-
-    /** Reports not-ready and cancels a message still generating at once; resolves once the engine is freed. */
-    override fun unload(): Promise<Unit> {
-        markUnloaded()
-        val teardown = Teardowns.begin()
-        return Promise.parallel {
-            Log.d(TAG, "Unloading model (instance stays reusable)")
-            try {
-                cleanupInternal()
-            } finally {
-                Teardowns.end(teardown)
-            }
+        worker.run {
+            if (synchronized(state) { epoch } == reset) replaceConversation(transcript, systemPrompt, speculative)
         }
     }
 
-    override fun setMemoryWarningCallback(onWarning: (MemoryWarningLevel, MemoryUsage) -> Unit) {
-        synchronized(callbackLock) {
-            memoryWarningCallback = onWarning
-            if (componentCallbacks == null) {
-                val context = LiteRTLMInitProvider.applicationContext
-                if (context == null) {
-                    Log.w(TAG, "setMemoryWarningCallback: no application context available")
-                    return
-                }
-                val callbacks = object : ComponentCallbacks2 {
-                    override fun onTrimMemory(level: Int) {
-                        val cb = memoryWarningCallback ?: return
-                        val warningLevel = classifyTrimLevel(level) ?: return
-                        try {
-                            cb(warningLevel, getMemoryUsage())
-                        } catch (e: Exception) {
-                            Log.w(TAG, "Memory warning callback failed: ${e.message}")
-                        }
-                    }
-
-                    override fun onConfigurationChanged(newConfig: Configuration) {}
-
-                    @Deprecated("Deprecated in ComponentCallbacks")
-                    override fun onLowMemory() {
-                        val cb = memoryWarningCallback ?: return
-                        try {
-                            cb(MemoryWarningLevel.CRITICAL, getMemoryUsage())
-                        } catch (e: Exception) {
-                            Log.w(TAG, "Memory warning callback failed: ${e.message}")
-                        }
-                    }
-                }
-                context.registerComponentCallbacks(callbacks)
-                componentCallbacks = callbacks
-            }
-        }
-    }
-
-    override fun clearMemoryWarningCallback() {
-        synchronized(callbackLock) {
-            memoryWarningCallback = null
-            componentCallbacks?.let { callbacks ->
-                try {
-                    LiteRTLMInitProvider.applicationContext?.unregisterComponentCallbacks(callbacks)
-                } catch (e: Exception) {
-                    Log.w(TAG, "Failed to unregister component callbacks: ${e.message}")
-                }
-            }
-            componentCallbacks = null
-        }
-    }
+    // ── Engine work, on [worker] ────────────────────────────────────────────
 
     /**
-     * Returns at once: the instance reports not-ready, stops memory warnings
-     * and cancels a message still generating immediately, and a background
-     * thread frees the engine once that message has returned.
+     * The body of [loadModel]. A load that a later loadModel(), unload() or
+     * close() has overtaken puts no engine in service (the JS layer rejects it).
      */
-    override fun close() {
-        Log.d(TAG, "Closing resources")
-        isClosed = true
-        markUnloaded()
-        clearMemoryWarningCallback()
-        releaseInBackground()
-    }
-
-    /**
-     * Called by [LiteRTLMRegistry] on a genuine OS memory emergency. Frees the
-     * heavy native engine but — unlike [close] — leaves the instance open and
-     * the memory-warning subscription registered, so the app can recover with
-     * loadModel(). The app still observes the event: the registry's component
-     * callback was registered at process start (before any JS could call
-     * setMemoryWarningCallback), so the per-instance callback fires after this
-     * release and reports the same trim event as CRITICAL.
-     *
-     * Called on the main thread, so it only starts the release: the engine is
-     * freed on a background thread (it may have to wait for a load to finish).
-     */
-    internal fun releaseUnderMemoryPressure() {
-        if (stateLock.withLock { engine } == null) return
-        Log.w(TAG, "Releasing engine under memory pressure (instance stays reloadable)")
-        markUnloaded()
-        releaseInBackground()
-    }
-
-    /**
-     * The unloaded state, the moment unload(), close() or a memory release is
-     * called: not ready, no message can start, and one still generating is
-     * cancelled (it ends at its next decode step). The teardown that follows
-     * frees the engine.
-     */
-    private fun markUnloaded() = stateLock.withLock {
-        lifecycle++
-        ready = false
-        conversation?.let { live ->
-            conversation = null
-            messageStartedIn = null
-            if (generationsRunning > 0) runCatching { live.cancelProcess() }
-            retiredConversations += live
+    private fun load(modelPath: String, config: LLMConfig?, number: Int, teardownsBefore: Long) {
+        if (isClosed) {
+            throw LiteRTLMNativeException(
+                "load", "FAILED_PRECONDITION", null,
+                "This LiteRTLM instance is closed; create a new one with createLLM().",
+            )
         }
-    }
-
-    /** Free the engine on a background thread; a load called after this waits for it. */
-    private fun releaseInBackground() {
-        val teardown = Teardowns.begin()
-        thread(name = "LiteRTLM-release") {
-            try {
-                cleanupInternal()
-            } finally {
-                Teardowns.end(teardown)
-            }
+        Log.i(TAG, "loadModel: $modelPath")
+        freeEngine()
+        // Another instance's engine may still be on its way out; don't hold both.
+        Teardowns.await(teardownsBefore)
+        this.config = config
+        // A missing file would otherwise burn through every engine
+        // attempt below and surface as a generic creation failure.
+        if (!File(modelPath).exists()) {
+            throw LiteRTLMNativeException(
+                "load", "NOT_FOUND", "MODEL_NOT_FOUND", "Model file not found: $modelPath",
+            )
         }
-    }
-
-    /**
-     * Free the conversation and engine. Never on the JS thread: it waits for a
-     * cancelled message to return before freeing what it generates on.
-     */
-    private fun cleanupInternal() {
-        synchronized(initLock) {
-            try {
-                val eng = stateLock.withLock {
-                    ready = false
-                    retireConversationLocked(timeoutMs = null)
-                    // Nothing runs and nothing is live, so nothing records a count until a
-                    // load: let go of the closed conversation the last one belonged to
-                    contextTokens.set(null)
-                    lastStats.set(null)
-                    engine.also { engine = null }
-                }
-                eng?.close()
-                hasVisionEncoder = false
-                hasAudioEncoder = false
-                loadedModelPath = null
-                loadedModelSizeBytes = 0L
-            } catch (e: Exception) {
-                Log.e(TAG, "Error closing resources", e)
-            }
-        }
-    }
-
-    // -------------------------------------------------------------------------
-    // Generations in flight
-    // -------------------------------------------------------------------------
-
-    /**
-     * Claim [target] for one message or token-count read. False if it left
-     * service since the message was sent — a reset, unload() or close() came first.
-     */
-    private fun beginGeneration(target: Conversation, message: Boolean = true): Boolean = stateLock.withLock {
-        if (conversation !== target) return@withLock false
-        generationsRunning++
-        if (message) messageStartedIn = target
-        true
-    }
-
-    private fun endGeneration() = stateLock.withLock {
-        generationsRunning--
-        if (generationsRunning == 0) {
-            generationEnded.signalAll()
-            closeRetiredLocked()
-        }
-    }
-
-    /**
-     * Take the live conversation out of service, cancelling a message still
-     * generating in it, and wait up to [timeoutMs] (forever when null) for
-     * every running message to return; the retired conversations close once
-     * none runs. Call with [stateLock] held — the wait releases it.
-     */
-    private fun retireConversationLocked(timeoutMs: Long?) {
-        conversation?.let { live ->
-            conversation = null
-            messageStartedIn = null
-            if (generationsRunning > 0) runCatching { live.cancelProcess() }
-            retiredConversations += live
-        }
-        if (timeoutMs == null) {
-            // A cancel lands at the next decode step, but a prefill runs to the
-            // end first, which can take a while for a long prompt.
-            while (generationsRunning > 0) {
-                if (!generationEnded.await(10, TimeUnit.SECONDS) && generationsRunning > 0) {
-                    Log.w(TAG, "Still waiting for a cancelled message to return before freeing the engine")
-                }
-            }
-        } else {
-            var left = TimeUnit.MILLISECONDS.toNanos(timeoutMs)
-            while (generationsRunning > 0 && left > 0) left = generationEnded.awaitNanos(left)
-        }
-        if (generationsRunning == 0) closeRetiredLocked()
-    }
-
-    private fun closeRetiredLocked() {
-        retiredConversations.forEach(::closeQuietly)
-        retiredConversations.clear()
-    }
-
-    private fun closeQuietly(conversation: Conversation) {
         try {
+            engine = createEngine(modelPath, config) { synchronized(state) { lifecycle != number } } ?: return
+            replaceConversation()
+            conversation!!.getOrThrow()
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to load model: ${e.message}", e)
+            freeEngine()
+            throw LiteRTLMNativeException.from("load", "Failed to load the model", e)
+        }
+        loadedModelSizeBytes = File(modelPath).length()
+        synchronized(state) {
+            // Overtaken while the engine was created: the call that did it frees the engine next.
+            if (lifecycle != number) return
+            ready = true
+            // A reset called during the load may bring a transcript; its size is unknown.
+            if (history.isEmpty()) contextTokens = 0.0
+        }
+    }
+
+    /**
+     * An engine for [modelPath] as configured, else a progressively more
+     * conservative one on the CPU. Null once the load has been [overtaken].
+     */
+    private fun createEngine(modelPath: String, config: LLMConfig?, overtaken: () -> Boolean): Engine? {
+        val backend = config?.backend ?: Backend.CPU
+        // Only a warning: the fallbacks below handle it.
+        if (backend == Backend.GPU && !GpuProbe.openCLAvailable()) {
+            Log.w(TAG, "OpenCL library not found — GPU backend will likely fail, fallback chain will attempt CPU")
+        }
+
+        // Encoders come from the bundle's own metadata: with `multimodal` unset,
+        // every encoder the bundle has loads, on the first backend the engine
+        // lists for it that this device can run. `multimodal: false` keeps the
+        // engine text-only. Only when the metadata is unreadable does 0.7's
+        // choice apply (by file name; GPU vision, CPU audio); that fallback is
+        // deprecated and goes in 1.0.
+        val plan = ModelBundle.encoderPlan(modelPath)
+        val wantEncoders = config?.multimodal ?: (plan != null || legacyMultimodalHint(modelPath))
+        val vision = if (!wantEncoders) null else if (plan == null) Backend.GPU else plan.vision
+        val audio = if (!wantEncoders) null else if (plan == null) Backend.CPU else plan.audio
+        if (config?.multimodal == true && plan != null && vision == null && audio == null) {
+            Log.w(TAG, "multimodal: true, but this bundle has no vision or audio encoder — loading text-only")
+        }
+
+        // Each distinct attempt once, and never with an encoder the caller
+        // didn't ask for or the bundle lacks.
+        val attempts = listOf(
+            Attempt(backend, vision, audio),
+            Attempt(Backend.CPU, vision, audio), // keep the encoders' backends
+            Attempt(Backend.CPU, vision?.let { Backend.CPU }, audio?.let { Backend.CPU }), // all CPU
+            Attempt(Backend.CPU, null, null), // text only
+        ).distinct()
+        var lastError: Exception? = null
+        for (attempt in attempts) {
+            if (overtaken()) return null
+            // prefillChunkSize / loraRank / gpu.metalResidencySet /
+            // singleThreadedExecution are iOS-only: the Kotlin SDK does not
+            // expose them (see LLMConfig docs).
+            val engineConfig = EngineConfig(
+                modelPath = modelPath,
+                backend = attempt.main.toSdk(config?.numThreads?.toInt()),
+                visionBackend = attempt.vision?.toSdk(),
+                audioBackend = attempt.audio?.toSdk(),
+                maxNumTokens = (config?.maxContextTokens ?: config?.legacyMaxTokens)?.toInt() ?: 4096,
+                cacheDir = LiteRTLMInitProvider.applicationContext?.cacheDir?.absolutePath,
+                activationDataType = config?.activationDataType?.toSdk(),
+                speculativeDecodingConfig = speculativeDecodingModeOf(
+                    config?.speculativeDecodingMode, config?.enableSpeculativeDecoding,
+                ).toSdkConfig(),
+            )
+            try {
+                val created = EngineFlags.forEngine(
+                    maxVisionTokensPerImage = config?.maxVisionTokensPerImage?.toInt(),
+                    benchmark = config?.exactStats ?: false,
+                ) { Engine(engineConfig).also { it.initialize() } }
+                Log.i(TAG, "Engine created: $attempt")
+                hasVisionEncoder = attempt.vision != null
+                hasAudioEncoder = attempt.audio != null
+                return created
+            } catch (e: Exception) {
+                Log.w(TAG, "Engine creation failed: $attempt: ${e.message}")
+                lastError = e
+            }
+        }
+        // The last attempt is the most permissive: if even CPU text-only
+        // failed, its reason is the real one.
+        throw LiteRTLMNativeException.from(
+            "load",
+            "Failed to create the engine — tried ${backend.name.lowercase()}, then the CPU fallbacks",
+            lastError!!,
+        )
+    }
+
+    /** Puts a new conversation in place of the live one; does nothing without a model. */
+    private fun replaceConversation(
+        transcript: List<Message> = emptyList(),
+        systemPrompt: String? = null,
+        speculativeDecoding: SpeculativeDecodingMode? = null,
+    ) {
+        val engine = engine ?: return
+        conversation?.onSuccess(::discard)
+        conversation = runCatching {
+            engine.createConversation(conversationConfig(config, transcript, systemPrompt, speculativeDecoding))
+        }
+        constrained = false
+    }
+
+    /**
+     * Closes a conversation. close() waits for the engine's tasks, and one can
+     * outlive its message (since 0.20 the engine takes a reply in again without
+     * its thought after the message has ended): cancel it first.
+     */
+    private fun discard(conversation: Conversation) {
+        try {
+            conversation.cancelProcess()
             conversation.close()
         } catch (e: Exception) {
             Log.w(TAG, "Failed to close a conversation: ${e.message}")
         }
     }
 
+    private fun freeEngine() {
+        conversation?.onSuccess(::discard)
+        conversation = null
+        try {
+            engine?.close()
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to close the engine", e)
+        }
+        engine = null
+        hasVisionEncoder = false
+        hasAudioEncoder = false
+        loadedModelSizeBytes = 0L
+    }
+
     /**
-     * The engine's numbers for the message that just finished on [conversation].
+     * The conversation to send a message with this [format] in. The engine
+     * keeps a message's response format for every later message that has none
+     * (as of 0.21); a clone goes on from the same state without it.
+     */
+    private fun conversationFor(format: ResponseFormat?): Conversation {
+        val live = conversation ?: throw LiteRTLMNativeException(
+            "execute", "FAILED_PRECONDITION", "MODEL_NOT_LOADED", "No model loaded. Call loadModel() first.",
+        )
+        var current = live.getOrElse {
+            throw LiteRTLMNativeException.from("execute", "Failed to create the conversation", it)
+        }
+        if (constrained && format == null) {
+            val clone = current.clone()
+            conversation = Result.success(clone)
+            discard(current)
+            current = clone
+        }
+        constrained = format != null
+        return current
+    }
+
+    // ── Messages ────────────────────────────────────────────────────────────
+
+    /** A [MultimodalPart] with its bytes copied: a JS buffer is ours only during the call. */
+    private class InputPart(part: MultimodalPart) {
+        val type = part.type
+        val text = part.text
+        val path = part.path
+        val bytes = when (part.type) {
+            PartType.IMAGE -> part.imageBuffer
+            PartType.AUDIO -> part.audioBuffer
+            else -> null
+        }?.toByteArray()
+        val name = part.name
+        val responseJson = part.responseJson
+    }
+
+    /** What a message's parts make: the engine's message, and the turns it adds to the transcript. */
+    private class Input(val message: LiteRTMessage, val turns: List<Message>)
+
+    override fun execute(
+        parts: Array<MultimodalPart>,
+        onToken: ((token: String, done: Boolean) -> Unit)?,
+        options: ExecuteOptions?,
+    ): Promise<String> {
+        val input = parts.map { InputPart(it) }
+        // The conversation this message belongs to
+        val sentIn = synchronized(state) { epoch }
+        return worker.run { generate(input, onToken, options, sentIn) }
+    }
+
+    private fun generate(
+        parts: List<InputPart>,
+        onToken: ((String, Boolean) -> Unit)?,
+        options: ExecuteOptions?,
+        sentIn: Int,
+    ): String {
+        val tempFiles = mutableListOf<File>()
+        try {
+            val format = options?.toResponseFormat()
+            requireValid(parts, format)
+            val conversation = conversationFor(format)
+            requireEncoders(parts)
+            val input = inputOf(parts, tempFiles)
+            val startTime = System.nanoTime()
+            val reply = try {
+                // The SDK's visual-token budget is process-wide: a message with
+                // images (or a budget) sends under the flag lock, so no other
+                // instance's budget applies to it.
+                val budget = options?.visualTokenBudget?.toInt()
+                val listener = onToken?.let { StreamingCallbackListener { token -> it(token, false) } }
+                val send = { send(conversation, input.message, options, format, sentIn, listener) }
+                val message = if (budget != null || parts.any { it.type == PartType.IMAGE }) {
+                    EngineFlags.forSend(budget, send)
+                } else {
+                    send()
+                }
+                message?.let(Reply::of) ?: listener!!.await()
+            } catch (e: Exception) {
+                val failure = LiteRTLMNativeException.from("execute", "Inference failed", e)
+                // A cancel is a deliberate stop, not a failure to show in the text
+                onToken?.invoke(if (failure.status == "CANCELLED") "" else "Error: ${e.message}", true)
+                throw failure
+            }
+            val elapsedMs = (System.nanoTime() - startTime) / 1e6
+
+            // Tool calls move out of the text into structured toolCalls.
+            val (text, calls) = splitToolCallMarkers(reply.text)
+            val turn = Message(Role.MODEL, text, calls.takeIf { it.isNotEmpty() }?.toTypedArray(), null)
+            val messageStats = generationStats(
+                engineStats(conversation), input.turns.joinToString(" ") { it.content }, reply.text, elapsedMs,
+                reply.firstTokenMs, refilled = reply.thought,
+            )
+            val tokens = tokenCount(conversation)
+            synchronized(state) {
+                // Not once a reset, load, unload() or close() has ended the conversation
+                if (epoch == sentIn) {
+                    history = history + input.turns + turn
+                    stats = messageStats
+                    contextTokens = tokens
+                }
+            }
+            onToken?.invoke("", true)
+            return reply.text
+        } catch (e: Exception) {
+            throw LiteRTLMNativeException.from("execute", "Inference failed", e)
+        } finally {
+            synchronized(state) { generating = null }
+            tempFiles.forEach { it.delete() }
+        }
+    }
+
+    /**
+     * Sends a message. Without a [listener] this returns the whole reply; with
+     * one it returns null as soon as the engine has the message, and the
+     * listener gets the reply. From here on [cancelGeneration] cancels it.
+     */
+    private fun send(
+        conversation: Conversation,
+        message: LiteRTMessage,
+        options: ExecuteOptions?,
+        format: ResponseFormat?,
+        sentIn: Int,
+        listener: StreamingCallbackListener?,
+    ): LiteRTMessage? {
+        val repetitionPenalty = options?.toRepetitionPenaltyConfig()
+        val noRepeatNgram = options?.toNoRepeatNgramConfig()
+        val suppressTokens = options?.suppressTokens?.let { ids -> SuppressTokensConfig(ids.map { it.toInt() }) }
+        val maxOutputTokens = options?.maxOutputTokens?.toInt()
+        val thinking = options?.thinking?.toSdkThinkingConfig()
+        synchronized(state) {
+            if (epoch != sentIn) {
+                throw LiteRTLMNativeException(
+                    "execute", "CANCELLED", "INFERENCE_CANCELLED",
+                    "The conversation was reset or the model unloaded before this message ran.",
+                )
+            }
+            generating = conversation
+        }
+        if (listener == null) {
+            return conversation.sendMessage(
+                message = message,
+                repetitionPenaltyConfig = repetitionPenalty,
+                noRepeatNgramConfig = noRepeatNgram,
+                suppressTokensConfig = suppressTokens,
+                maxOutputToken = maxOutputTokens,
+                thinkingConfig = thinking,
+                responseFormat = format,
+            )
+        }
+        conversation.sendMessageStream(
+            message = message,
+            callback = listener,
+            repetitionPenaltyConfig = repetitionPenalty,
+            noRepeatNgramConfig = noRepeatNgram,
+            suppressTokensConfig = suppressTokens,
+            maxOutputToken = maxOutputTokens,
+            thinkingConfig = thinking,
+            responseFormat = format,
+        )
+        return null
+    }
+
+    /** Refuses parts and options that can't make a message, before anything runs. */
+    private fun requireValid(parts: List<InputPart>, format: ResponseFormat?) {
+        if (format != null && config?.enableStructuredOutput != true) {
+            throw LiteRTLMNativeException(
+                "execute", "FAILED_PRECONDITION", "INVALID_CONFIG",
+                "responseSchema/responseRegex require enableStructuredOutput: true in the loadModel() config.",
+            )
+        }
+        fun invalid(detail: String) = LiteRTLMNativeException("execute", "INVALID_ARGUMENT", "INVALID_INPUT", detail)
+        // A tool-result message is a 'tool' turn: results only, each naming its tool.
+        val toolResults = parts.filter { it.type == PartType.TOOLRESULT }
+        if (toolResults.isNotEmpty() && toolResults.size != parts.size) {
+            throw invalid("A message of tool results takes only toolResult parts; send any text in the next message.")
+        }
+        if (toolResults.any { it.name.isNullOrEmpty() }) {
+            throw invalid("A toolResult part needs the name of the tool it answers.")
+        }
+        parts.firstOrNull { it.type in MEDIA && it.path == null && it.bytes == null }?.let { part ->
+            throw invalid("${if (part.type == PartType.IMAGE) "Image" else "Audio"} part needs a path or a buffer")
+        }
+    }
+
+    private fun requireEncoders(parts: List<InputPart>) {
+        val missing = when {
+            !hasVisionEncoder && parts.any { it.type == PartType.IMAGE } -> "vision"
+            !hasAudioEncoder && parts.any { it.type == PartType.AUDIO } -> "audio"
+            else -> return
+        }
+        throw LiteRTLMNativeException(
+            "execute", "FAILED_PRECONDITION", "UNSUPPORTED",
+            "This model was loaded without its $missing encoder. Pass multimodal: true to " +
+                "loadModel() (inspectModel() shows whether the bundle has one).",
+        )
+    }
+
+    /** Files made for the engine to read are added to [tempFiles], for the caller to delete. */
+    private fun inputOf(parts: List<InputPart>, tempFiles: MutableList<File>): Input {
+        // One tool turn per result in getHistory()
+        val results = parts.filter { it.type == PartType.TOOLRESULT }.map { it.name!! to (it.responseJson ?: "null") }
+        if (results.isNotEmpty()) {
+            return Input(toolResultMessage(results), results.map { (name, json) -> Message(Role.TOOL, json, null, name) })
+        }
+
+        fun mediaFile(part: InputPart, label: String, extension: String): String {
+            // Mirrors iOS validateMediaPath: a typed error instead of a decode failure later
+            part.path?.let { path ->
+                if (File(path).exists()) return path
+                throw LiteRTLMNativeException("execute", "NOT_FOUND", "INVALID_INPUT", "$label file not found: $path")
+            }
+            val file = File(LiteRTLMInitProvider.applicationContext!!.cacheDir, "litert_buf_${UUID.randomUUID()}.$extension")
+            tempFiles += file
+            file.writeBytes(part.bytes!!)
+            return file.path
+        }
+
+        val contents = mutableListOf<Content>()
+        val text = mutableListOf<String>()
+        for (part in parts) {
+            when (part.type) {
+                PartType.TEXT -> part.text?.let {
+                    contents += Content.Text(it)
+                    text += it
+                }
+                PartType.IMAGE -> {
+                    val path = mediaFile(part, "Image", "jpg")
+                    val enginePath = engineImage(path) ?: throw LiteRTLMNativeException(
+                        "execute", "INVALID_ARGUMENT", "INVALID_INPUT", "Failed to decode image: $path",
+                    )
+                    if (enginePath != path) tempFiles += File(enginePath)
+                    contents += Content.ImageFile(enginePath)
+                    text += "[Image]"
+                }
+                PartType.AUDIO -> {
+                    contents += Content.AudioFile(mediaFile(part, "Audio", "wav"))
+                    text += "[Audio]"
+                }
+                PartType.TOOLRESULT -> Unit // a message of its own, above
+            }
+        }
+        val turn = Message(Role.USER, text.joinToString(" ").trim(), null, null)
+        return Input(LiteRTMessage.user(Contents.of(contents)), listOf(turn))
+    }
+
+    /**
+     * The engine's numbers for the message that just finished in [conversation].
      * Null without LLMConfig.exactStats (an engine not in benchmark mode throws instead of
      * answering) or if the engine can't say: the message's stats are then estimated.
      */
@@ -891,7 +843,7 @@ class HybridLiteRTLM : HybridLiteRTLMSpec() {
         }
     }
 
-    /** Tokens in [conversation]'s KV cache, or -1 when the engine can't say. */
+    /** Tokens in [conversation], or -1 when the engine can't say. Waits for an engine task still running. */
     private fun tokenCount(conversation: Conversation): Double = try {
         conversation.getTokenCount().toDouble()
     } catch (e: Exception) {
@@ -899,379 +851,122 @@ class HybridLiteRTLM : HybridLiteRTLMSpec() {
         -1.0
     }
 
-    /**
-     * Record [conversation]'s token count. No lock, so an SDK callback never
-     * waits on the JS thread; getContextTokenCount() ignores it once a reset,
-     * unload or load has replaced the conversation.
-     */
-    private fun recordContextTokens(conversation: Conversation) {
-        contextTokens.set(conversation to tokenCount(conversation))
-    }
+    // ── Legacy inference: shapes mirror src/inferenceRouting.ts; JS createLLM routes via execute ──
 
-    /** How [readContextTokensInBackground] reads a count; on-device tests wrap it to hold a read. */
-    @VisibleForTesting
-    internal var readContextTokens: (Conversation) -> Double = { tokenCount(it) }
+    override fun sendMessage(message: String): Promise<String> =
+        execute(arrayOf(MultimodalPartFactories.textPart(message)), null, null)
 
-    /**
-     * Read the count of the conversation a reset just installed, on a thread of
-     * its own, claimed like a message so a close can't free the conversation
-     * mid-read. Not started while a retired conversation is still open (a
-     * cancelled message hasn't returned): the engine would hold the read until
-     * that message ends, and a reset waits for a read as for a message. The
-     * count then stays -1 until the next message completes. Recorded only while
-     * that conversation is still the live one, no
-     * message has started in it (that message records its own count when it
-     * completes, so the count doesn't move while one generates), and no count
-     * has landed since the read began.
-     */
-    private fun readContextTokensInBackground(target: Conversation) {
-        thread(name = "LiteRTLM-context-tokens") {
-            val claimed = stateLock.withLock {
-                retiredConversations.isEmpty() && beginGeneration(target, message = false)
-            }
-            if (!claimed) return@thread
-            try {
-                if (stateLock.withLock { messageStartedIn === target }) return@thread
-                val before = contextTokens.get()
-                val tokens = readContextTokens(target)
-                stateLock.withLock {
-                    if (conversation === target && messageStartedIn !== target) {
-                        contextTokens.compareAndSet(before, target to tokens)
-                    }
-                }
-            } finally {
-                endGeneration()
-            }
-        }
-    }
+    override fun sendMessageAsync(message: String, onToken: (String, Boolean) -> Unit): Promise<Unit> =
+        executeVoid(arrayOf(MultimodalPartFactories.textPart(message)), onToken)
 
-    private fun notLoaded() = LiteRTLMNativeException(
-        "execute", "FAILED_PRECONDITION", "MODEL_NOT_LOADED",
-        "No model loaded. Call loadModel() first.",
-    )
+    override fun sendMessageWithImage(message: String, imagePath: String): Promise<String> =
+        execute(
+            arrayOf(MultimodalPartFactories.textPart(message), MultimodalPartFactories.imagePart(imagePath)), null, null,
+        )
 
-    /** Mirrors iOS validateMediaPath: a typed error instead of a decode failure later. */
-    private fun requireMediaFile(path: String, label: String) {
-        if (!File(path).exists()) {
-            throw LiteRTLMNativeException("execute", "NOT_FOUND", "INVALID_INPUT", "$label file not found: $path")
-        }
-    }
+    override fun sendMessageWithImageAsync(message: String, imagePath: String, onToken: (String, Boolean) -> Unit): Promise<Unit> =
+        executeVoid(
+            arrayOf(MultimodalPartFactories.textPart(message), MultimodalPartFactories.imagePart(imagePath)), onToken,
+        )
 
-    /** A new conversation on [engine]; the caller installs it (the old one is retired first). */
-    private fun newConversation(
-        engine: Engine,
-        transcript: List<Message> = emptyList(),
-        systemPromptOverride: String? = null,
-        speculativeDecoding: SpeculativeDecodingMode? = null,
-    ): Conversation = engine.createConversation(
-        conversationConfig(config, transcript, systemPromptOverride, speculativeDecoding),
-    )
+    override fun sendMessageWithAudio(message: String, audioPath: String): Promise<String> =
+        execute(
+            arrayOf(MultimodalPartFactories.textPart(message), MultimodalPartFactories.audioPart(audioPath)), null, null,
+        )
 
-    override fun sendMultimodalMessage(parts: Array<MultimodalPart>): Promise<String> {
-        return execute(parts = parts, onToken = null, options = null)
-    }
+    override fun sendMessageWithAudioAsync(message: String, audioPath: String, onToken: (String, Boolean) -> Unit): Promise<Unit> =
+        executeVoid(
+            arrayOf(MultimodalPartFactories.textPart(message), MultimodalPartFactories.audioPart(audioPath)), onToken,
+        )
+
+    override fun sendMultimodalMessage(parts: Array<MultimodalPart>): Promise<String> = execute(parts, null, null)
 
     /** Streaming adapter for legacy `Promise<Unit>` APIs — all inference runs through [execute]. */
-    private fun executeVoid(
-        parts: Array<MultimodalPart>,
-        onToken: (String, Boolean) -> Unit,
-    ): Promise<Unit> {
-        val voidPromise = Promise<Unit>()
-        try {
-            execute(parts, onToken, null)
-                .then { voidPromise.resolve(Unit) }
-                .catch { voidPromise.reject(it) }
-        } catch (e: Throwable) {
-            voidPromise.reject(e)
-        }
-        return voidPromise
+    private fun executeVoid(parts: Array<MultimodalPart>, onToken: (String, Boolean) -> Unit): Promise<Unit> {
+        val done = Promise<Unit>()
+        execute(parts, onToken, null).then { done.resolve(Unit) }.catch { done.reject(it) }
+        return done
     }
 
-    private class PreprocessedPart(
-        val type: PartType,
-        val text: String?,
-        val path: String?,
-        val bytes: ByteArray?,
-        val name: String? = null,
-        val responseJson: String? = null,
-    )
+    // ── What the instance reports ───────────────────────────────────────────
 
-    override fun execute(
-        parts: Array<MultimodalPart>,
-        onToken: ((token: String, done: Boolean) -> Unit)?,
-        options: ExecuteOptions?,
-    ): Promise<String> {
-        // Preprocess synchronously on the JS/JSI thread to safely extract JS buffer bytes
-        val preprocessed = parts.map { part ->
-            val bytes = when (part.type) {
-                PartType.IMAGE -> part.imageBuffer?.let { buf ->
-                    val javaBuf = buf.getBuffer(false)
-                    val arr = ByteArray(javaBuf.remaining())
-                    javaBuf.get(arr)
-                    arr
-                }
-                PartType.AUDIO -> part.audioBuffer?.let { buf ->
-                    val javaBuf = buf.getBuffer(false)
-                    val arr = ByteArray(javaBuf.remaining())
-                    javaBuf.get(arr)
-                    arr
-                }
-                else -> null
-            }
-            PreprocessedPart(
-                type = part.type,
-                text = part.text,
-                path = part.path,
-                bytes = bytes,
-                name = part.name,
-                responseJson = part.responseJson,
-            )
+    override fun isReady(): Boolean = synchronized(state) { ready }
+
+    override fun getHistory(): Array<Message> = synchronized(state) { history }.toTypedArray()
+
+    override fun getStats(): GenerationStats = synchronized(state) { stats }
+
+    override fun getContextTokenCount(): Double = synchronized(state) { contextTokens }
+
+    override fun countTokens(text: String): Double = -1.0
+
+    override fun getMemoryUsage(): MemoryUsage = processMemoryUsage()
+
+    // ── Model files ─────────────────────────────────────────────────────────
+
+    override fun downloadModel(url: String, fileName: String, onProgress: ((Double) -> Unit)?): Promise<String> =
+        modelStore.downloadFile(url, fileName, "{}", "", onProgress ?: {})
+
+    /** Deletes a downloaded model; the loaded one is unloaded first. */
+    override fun deleteModel(fileName: String): Promise<Unit> = synchronized(state) {
+        if (loadedModelPath?.substringAfterLast("/").equals(fileName, ignoreCase = true)) {
+            endModel()
+            teardown { modelStore.deleteFile(fileName) }
+        } else {
+            Promise.parallel { modelStore.deleteFile(fileName) }
         }
-        // The conversation this message belongs to: a reset, unload() or
-        // close() called after this cancels it rather than letting it run in
-        // whatever comes next (matching iOS).
-        val target = stateLock.withLock { conversation }
+    }
 
-        return Promise.parallel {
-            if ((options?.responseSchema != null || options?.responseRegex != null) && config?.enableStructuredOutput != true) {
-                throw LiteRTLMNativeException(
-                    "execute", "FAILED_PRECONDITION", "INVALID_CONFIG",
-                    "responseSchema/responseRegex require enableStructuredOutput: true in the loadModel() config.",
-                )
-            }
-            // A tool-result message is a 'tool' turn: results only, each naming its tool.
-            val toolResults = preprocessed.filter { it.type == PartType.TOOLRESULT }
-            if (toolResults.isNotEmpty()) {
-                if (toolResults.size != preprocessed.size) {
-                    throw LiteRTLMNativeException(
-                        "execute", "INVALID_ARGUMENT", "INVALID_INPUT",
-                        "A message of tool results takes only toolResult parts; send any text in the next message.",
-                    )
-                }
-                if (toolResults.any { it.name.isNullOrEmpty() }) {
-                    throw LiteRTLMNativeException(
-                        "execute", "INVALID_ARGUMENT", "INVALID_INPUT",
-                        "A toolResult part needs the name of the tool it answers.",
-                    )
-                }
-            }
-            preprocessed.firstOrNull { it.type in MEDIA && it.path == null && it.bytes == null }?.let { part ->
-                val label = if (part.type == PartType.IMAGE) "Image" else "Audio"
-                throw LiteRTLMNativeException(
-                    "execute", "INVALID_ARGUMENT", "INVALID_INPUT", "$label part needs a path or a buffer",
-                )
-            }
-            val conv = target ?: throw notLoaded()
-            preprocessed.firstOrNull { (it.type == PartType.IMAGE && !hasVisionEncoder) || (it.type == PartType.AUDIO && !hasAudioEncoder) }
-                ?.let { part ->
-                    val missing = if (part.type == PartType.IMAGE) "vision" else "audio"
-                    throw LiteRTLMNativeException(
-                        "execute", "FAILED_PRECONDITION", "UNSUPPORTED",
-                        "This model was loaded without its $missing encoder. Pass multimodal: true to " +
-                            "loadModel() (inspectModel() shows whether the bundle has one).",
-                    )
-                }
-            if (!beginGeneration(conv)) {
-                throw LiteRTLMNativeException(
-                    "execute", "CANCELLED", "INFERENCE_CANCELLED",
-                    "The conversation was reset or the model unloaded before this message ran.",
-                )
-            }
+    // ── Memory warnings ─────────────────────────────────────────────────────
 
-            val tempFiles = mutableListOf<File>()
-            fun tempFile(bytes: ByteArray, extension: String): String {
-                val file = File(LiteRTLMInitProvider.applicationContext!!.cacheDir, "litert_buf_${java.util.UUID.randomUUID()}.$extension")
-                tempFiles.add(file)
-                file.writeBytes(bytes)
-                return file.absolutePath
-            }
+    private val callbackLock = Any()
+    @Volatile
+    private var memoryWarningCallback: ((MemoryWarningLevel, MemoryUsage) -> Unit)? = null
+    /** Registered on the application context, under [callbackLock]. */
+    private var componentCallbacks: ComponentCallbacks2? = null
 
+    override fun setMemoryWarningCallback(onWarning: (MemoryWarningLevel, MemoryUsage) -> Unit) {
+        synchronized(callbackLock) {
+            memoryWarningCallback = onWarning
+            if (componentCallbacks != null) return
+            val context = LiteRTLMInitProvider.applicationContext
+            if (context == null) {
+                Log.w(TAG, "setMemoryWarningCallback: no application context available")
+                return
+            }
+            componentCallbacks = MemoryCallbacks(this).also(context::registerComponentCallbacks)
+        }
+    }
+
+    override fun clearMemoryWarningCallback() {
+        synchronized(callbackLock) {
+            memoryWarningCallback = null
+            componentCallbacks?.let { LiteRTLMInitProvider.applicationContext?.unregisterComponentCallbacks(it) }
+            componentCallbacks = null
+        }
+    }
+
+    /** The application context keeps this, so it must not keep the instance: JS may drop that without close(). */
+    private class MemoryCallbacks(instance: HybridLiteRTLM) : ComponentCallbacks2 {
+        private val instance = WeakReference(instance)
+
+        override fun onTrimMemory(level: Int) {
+            classifyTrimLevel(level)?.let(::warn)
+        }
+
+        override fun onConfigurationChanged(newConfig: Configuration) {}
+
+        @Deprecated("Deprecated in ComponentCallbacks")
+        override fun onLowMemory() = warn(MemoryWarningLevel.CRITICAL)
+
+        private fun warn(level: MemoryWarningLevel) {
+            val callback = instance.get()?.memoryWarningCallback ?: return
             try {
-                val contents = mutableListOf<Content>()
-                var userTextRepresentation = ""
-
-                for (part in preprocessed) {
-                    when (part.type) {
-                        PartType.TEXT -> part.text?.let {
-                            contents.add(Content.Text(it))
-                            userTextRepresentation += "$it "
-                        }
-                        PartType.IMAGE -> {
-                            val imagePath = part.path ?: tempFile(part.bytes!!, "jpg")
-                            requireMediaFile(imagePath, "Image")
-                            val enginePath = engineImage(imagePath) ?: throw LiteRTLMNativeException(
-                                "execute", "INVALID_ARGUMENT", "INVALID_INPUT", "Failed to decode image: $imagePath",
-                            )
-                            if (enginePath != imagePath) tempFiles.add(File(enginePath))
-                            contents.add(Content.ImageFile(enginePath))
-                            userTextRepresentation += "[Image] "
-                        }
-                        PartType.AUDIO -> {
-                            val audioPath = part.path ?: tempFile(part.bytes!!, "wav")
-                            requireMediaFile(audioPath, "Audio")
-                            contents.add(Content.AudioFile(audioPath))
-                            userTextRepresentation += "[Audio] "
-                        }
-                        PartType.TOOLRESULT -> Unit // sent as a 'tool' message below
-                    }
-                }
-
-                userTextRepresentation = userTextRepresentation.trim()
-                val userMsg: LiteRTMessage
-                if (toolResults.isEmpty()) {
-                    history.add(Message(Role.USER, userTextRepresentation, null, null))
-                    userMsg = LiteRTMessage.user(Contents.of(contents))
-                } else {
-                    // One tool turn per result in getHistory()
-                    val results = toolResults.map { it.name!! to (it.responseJson ?: "null") }
-                    userMsg = toolResultMessage(results)
-                    results.forEach { (name, json) -> history.add(Message(Role.TOOL, json, null, name)) }
-                    userTextRepresentation = results.joinToString(" ") { it.second }
-                }
-
-                // v0.15: per-message constrained decoding. Schema takes precedence
-                // over regex, mirroring iOS.
-                val responseFormat = options?.responseSchema?.let { ResponseFormat.json(it) }
-                    ?: options?.responseRegex?.let { ResponseFormat.regex(it) }
-
-                // v0.15: per-turn generation controls
-                val repetitionPenaltyConfig = if (
-                    options?.repetitionPenalty != null || options?.presencePenalty != null ||
-                    options?.frequencyPenalty != null || options?.penaltyWindowSize != null
-                ) {
-                    RepetitionPenaltyConfig(
-                        repetitionPenalty = options?.repetitionPenalty?.toFloat(),
-                        presencePenalty = options?.presencePenalty?.toFloat(),
-                        frequencyPenalty = options?.frequencyPenalty?.toFloat(),
-                        windowSize = options?.penaltyWindowSize?.toInt(),
-                    )
-                } else null
-                val noRepeatNgramConfig = if (
-                    options?.noRepeatNgramSize != null || options?.noRepeatNgramWindowSize != null
-                ) {
-                    NoRepeatNgramConfig(
-                        noRepeatNgramSize = options?.noRepeatNgramSize?.toInt(),
-                        windowSize = options?.noRepeatNgramWindowSize?.toInt(),
-                    )
-                } else null
-                // Safe since LiteRT-LM 0.17.0: the JNI layer takes the ids as int[]
-                // (google-ai-edge/LiteRT-LM#3229). Through 0.16.1 it looked up a
-                // Kotlin-mangled accessor and aborted the process.
-                val suppressTokensConfig = options?.suppressTokens?.let { ids ->
-                    SuppressTokensConfig(ids.map { it.toInt() })
-                }
-                val perCallThinking = options?.thinking?.toSdkThinkingConfig()
-                val perCallMaxOutput = options?.maxOutputTokens?.toInt()
-                // The SDK's visual-token budget is process-wide: a message with
-                // images (or a budget) sends under the flag lock, so no other
-                // instance's budget applies to it.
-                val budget = options?.visualTokenBudget?.toInt()
-                val hasImages = preprocessed.any { it.type == PartType.IMAGE }
-                fun <T> withVisualBudget(send: () -> T): T =
-                    if (budget != null || hasImages) EngineFlags.forSend(budget, send) else send()
-
-                if (onToken != null) {
-                    // ── Streaming path ────────────────────────────────────────────────
-                    val latch = CountDownLatch(1)
-                    val errorRef = AtomicReference<Throwable?>(null)
-                    val fullResponseBuilder = StringBuilder()
-
-                    val listener = StreamingCallbackListener(
-                        onToken = { token, done ->
-                            onToken(token, done)
-                            if (done) latch.countDown()
-                        },
-                        responseBuilder = fullResponseBuilder,
-                        history = history,
-                        userMessage = userTextRepresentation,
-                        onStatsReady = { stats ->
-                            lastStats.set(conv to stats)
-                            recordContextTokens(conv)
-                        },
-                        onFailure = { e -> errorRef.set(e) },
-                        engineStats = { engineStats(conv) },
-                    )
-
-                    try {
-                        withVisualBudget {
-                            conv.sendMessageStream(
-                                message = userMsg,
-                                callback = listener,
-                                repetitionPenaltyConfig = repetitionPenaltyConfig,
-                                noRepeatNgramConfig = noRepeatNgramConfig,
-                                suppressTokensConfig = suppressTokensConfig,
-                                maxOutputToken = perCallMaxOutput,
-                                thinkingConfig = perCallThinking,
-                                responseFormat = responseFormat,
-                            )
-                        }
-                    } catch (e: Exception) {
-                        Log.e(TAG, "execute streaming failed", e)
-                        errorRef.set(e)
-                        onToken("Error: ${e.message}", true)
-                        latch.countDown()
-                    }
-
-                    // Holds this message's claim on the conversation until the
-                    // stream's last callback (see endGeneration below).
-                    latch.await()
-                    errorRef.get()?.let { throw LiteRTLMNativeException.from("execute", "Inference failed", it) }
-                    fullResponseBuilder.toString()
-
-                } else {
-                    // ── Blocking path ─────────────────────────────────────────────────
-                    val startTime = System.nanoTime()
-                    val responseMsg = try {
-                        withVisualBudget {
-                            conv.sendMessage(
-                                message = userMsg,
-                                repetitionPenaltyConfig = repetitionPenaltyConfig,
-                                noRepeatNgramConfig = noRepeatNgramConfig,
-                                suppressTokensConfig = suppressTokensConfig,
-                                maxOutputToken = perCallMaxOutput,
-                                thinkingConfig = perCallThinking,
-                                responseFormat = responseFormat,
-                            )
-                        }
-                    } catch (e: Exception) {
-                        throw LiteRTLMNativeException.from("execute", "Inference failed", e)
-                    }
-                    val elapsedMs = (System.nanoTime() - startTime) / 1_000_000.0
-
-                    val textResponse = responseMsg.contents.contents
-                        .filterIsInstance<Content.Text>()
-                        .joinToString("") { it.text }
-
-                    // Surface parsed tool calls (previously silently dropped) in the
-                    // same <tool_call>{json}</tool_call> marker protocol the JS
-                    // layer parses into typed events.
-                    val response = textResponse + serializeToolCallMarkers(responseMsg.toolCalls)
-
-                    history.add(Message(Role.MODEL, textResponse, responseMsg.toolCalls.toNitroToolCalls(), null))
-
-                    val refilled = responseMsg.channels.values.any { it.isNotEmpty() }
-                    lastStats.set(
-                        conv to generationStats(engineStats(conv), userTextRepresentation, response, elapsedMs, refilled = refilled),
-                    )
-                    recordContextTokens(conv)
-                    response
-                }
-            } finally {
-                // The message has returned (its history and stats written): a
-                // reset or teardown waiting on it may close the conversation.
-                endGeneration()
-                // Clean up all temp files created during this execute call
-                for (f in tempFiles) {
-                    try { f.delete() } catch (e: Exception) {
-                        Log.w(TAG, "Failed to delete temp file: ${f.absolutePath}")
-                    }
-                }
+                callback(level, processMemoryUsage())
+            } catch (e: Exception) {
+                Log.w(TAG, "Memory warning callback failed: ${e.message}")
             }
         }
-    }
-
-    override fun countTokens(text: String): Double {
-        return -1.0
     }
 }
 
@@ -1314,13 +1009,6 @@ internal fun generationStats(
             ?: if (elapsedMs > 0) completionTokens / (elapsedMs / 1000.0) else 0.0,
     )
 }
-
-/** Map the Nitro ThinkingOptions to the LiteRT-LM SDK config (engine defaults: enabled, unlimited budget). */
-private fun ThinkingOptions.toSdkThinkingConfig(): ThinkingConfig =
-    ThinkingConfig(
-        enableThinking = enabled ?: true,
-        thinkingTokenBudget = tokenBudget?.toInt() ?: -1,
-    )
 
 /**
  * Serialize SDK-parsed tool calls as `<tool_call>{"name":…,"arguments":{…}}</tool_call>`

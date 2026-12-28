@@ -4,6 +4,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.facebook.soloader.nativeloader.NativeLoader
 import com.facebook.soloader.nativeloader.SystemDelegate
+import com.google.ai.edge.litertlm.EmbeddingEngine
 import com.google.ai.edge.litertlm.InputData
 import com.margelo.nitro.JNIOnLoad
 import com.margelo.nitro.core.ArrayBuffer
@@ -154,6 +155,23 @@ class HybridEmbedderInstrumentedTest {
             .catch { result = Result.failure(it); latch.countDown() }
         assertTrue("promise did not settle", latch.await(120, TimeUnit.SECONDS))
         return result!!
+    }
+
+    /** JS can drop an embedder without close(): its engine goes with it. */
+    @Test
+    fun aDroppedEmbedderFreesItsEngine() {
+        fun loadAndDrop(): EmbeddingEngine {
+            val embedder = embedder("embeddinggemma-2-text-270m.litertlm")
+            awaitResult(embedder.embed(arrayOf(textPart("Hi")), null)).getOrThrow()
+            return HybridEmbedder::class.java.getDeclaredField("engine").apply { isAccessible = true }.get(embedder) as EmbeddingEngine
+        }
+        val engine = loadAndDrop()
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60)
+        while (engine.isInitialized() && System.nanoTime() < deadline) {
+            Runtime.getRuntime().gc()
+            Thread.sleep(200)
+        }
+        assertFalse("the engine of a dropped embedder was never freed", engine.isInitialized())
     }
 
     /** Text, image and audio share one space: captions land nearer their own media. */

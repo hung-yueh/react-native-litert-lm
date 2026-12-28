@@ -45,12 +45,6 @@ internal fun toolResultMessage(results: List<Pair<String, String>>): LiteRTMessa
         ),
     )
 
-/** The arguments of SDK-parsed tool calls as Nitro [ToolCall]s (null when none). */
-internal fun List<SdkToolCall>?.toNitroToolCalls(): Array<ToolCall>? =
-    this?.takeIf { it.isNotEmpty() }
-        ?.map { ToolCall(it.name, toolCallGson.toJson(it.arguments)) }
-        ?.toTypedArray()
-
 /**
  * Splits `<tool_call>{"name":…,"arguments":{…}}</tool_call>` markers out of a
  * response: the remaining text, and the calls. A marker whose JSON doesn't

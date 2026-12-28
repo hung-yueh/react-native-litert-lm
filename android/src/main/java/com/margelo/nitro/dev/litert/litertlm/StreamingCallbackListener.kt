@@ -1,9 +1,8 @@
 package com.margelo.nitro.dev.litert.litertlm
 
-import android.util.Log
-import com.google.ai.edge.litertlm.BenchmarkInfo
 import com.google.ai.edge.litertlm.Content
-import java.util.concurrent.CancellationException
+import com.google.ai.edge.litertlm.MessageCallback
+import java.util.concurrent.CountDownLatch
 
 /**
  * Thought text in the marker pair JS turns into `thinking` events
@@ -17,93 +16,66 @@ internal fun thinkingMarker(text: String) = "<litertlm:thinking>$text</litertlm:
  * [com.google.ai.edge.litertlm.Message.channels]. A tool-call channel isn't
  * thought.
  */
-internal fun thoughtText(message: com.google.ai.edge.litertlm.Message): String =
+internal fun thoughtText(message: LiteRTMessage): String =
     message.channels.filterKeys { it != "tool_call" }.values.joinToString("")
 
-/**
- * Named implementation of the LiteRT-LM MessageCallback for streaming inference.
- *
- * Accumulates response chunks, forwards tokens to JS, and appends the final
- * response to the conversation history.
- */
-internal class StreamingCallbackListener(
-    private val onToken: (String, Boolean) -> Unit,
-    private val responseBuilder: StringBuilder,
-    private val history: MutableList<Message>,
-    private val userMessage: String,
-    private val onStatsReady: (GenerationStats) -> Unit,
-    private val onFailure: ((Throwable) -> Unit)? = null,
-    /** The engine's numbers for the finished message, if it has them (exactStats). */
-    private val engineStats: () -> BenchmarkInfo? = { null },
-) : com.google.ai.edge.litertlm.MessageCallback {
-
-    private val startTime = System.nanoTime()
-    private var firstTokenTime = 0L
-    private var tokenCount = 0
-    /** The reply carried channel content (thinking), which the engine re-prefills without it. */
-    private var sawChannelContent = false
-
-    override fun onMessage(message: com.google.ai.edge.litertlm.Message) {
-        if (!sawChannelContent && message.channels.values.any { it.isNotEmpty() }) {
-            sawChannelContent = true
-        }
-        // Thought text goes to JS only: it isn't part of the reply.
-        val thought = thoughtText(message)
-        if (thought.isNotEmpty()) onToken(thinkingMarker(thought), false)
-        // Text content plus any SDK-parsed tool calls, the latter wrapped in
-        // the marker protocol the JS event parser understands.
-        val chunk = message.contents.contents
-            .filterIsInstance<Content.Text>()
-            .joinToString("") { it.text } +
-            serializeToolCallMarkers(message.toolCalls)
-        // LiteRT-LM 0.21 ends a stream with a message that has no content and
-        // only says how the turn ended. onDone() follows it.
-        if (chunk.isEmpty() && message.contents.contents.isEmpty() && thought.isEmpty()) return
-
-        if (firstTokenTime == 0L && chunk.isNotEmpty()) {
-            firstTokenTime = System.nanoTime()
-        }
-        if (chunk.isNotEmpty()) {
-            tokenCount++
-        }
-
-        onToken(chunk, false)
-
-        if (chunk.isNotEmpty()) {
-            responseBuilder.append(chunk)
-        }
-    }
-
-    override fun onDone() {
-        val fullResponse = responseBuilder.toString()
-        // Tool calls move out of the text into structured toolCalls.
-        val (text, calls) = splitToolCallMarkers(fullResponse)
-        history.add(Message(Role.MODEL, text, calls.takeIf { it.isNotEmpty() }?.toTypedArray(), null))
-
-        val elapsedMs = (System.nanoTime() - startTime) / 1_000_000.0
-        val ttftMs = if (firstTokenTime > 0) (firstTokenTime - startTime) / 1_000_000.0 else 0.0
-        onStatsReady(
-            generationStats(engineStats(), userMessage, fullResponse, elapsedMs, ttftMs, refilled = sawChannelContent),
+/** What a finished message brought back. */
+internal class Reply(
+    /** The text, with tool calls in the `<tool_call>{json}</tool_call>` markers JS parses. */
+    val text: String,
+    /** It carried channel content (thinking), so the engine takes the reply in again without it. */
+    val thought: Boolean,
+    /** When a streamed reply's first text came (0 if none did); null for a blocking message. */
+    val firstTokenMs: Double?,
+) {
+    companion object {
+        /** The reply of a blocking message, or one piece of a streamed one. */
+        fun of(message: LiteRTMessage) = Reply(
+            text = message.contents.contents.filterIsInstance<Content.Text>().joinToString("") { it.text } +
+                serializeToolCallMarkers(message.toolCalls),
+            thought = message.channels.values.any { it.isNotEmpty() },
+            firstTokenMs = null,
         )
-
-        Log.d("StreamingCallbackListener", "Streaming done. Length: ${fullResponse.length}, TTFT: ${ttftMs.toLong()}ms, Total: ${elapsedMs.toLong()}ms")
-
-        // Notify JS that streaming is done AFTER updating history and stats
-        onToken("", true)
     }
+}
+
+/**
+ * Passes a streamed reply to [onToken] as it comes, and holds it for [await].
+ *
+ * The engine calls this on its own threads, at times with one of its locks
+ * held, so nothing here may take a lock or call the engine.
+ */
+internal class StreamingCallbackListener(private val onToken: (String) -> Unit) : MessageCallback {
+    private val startTime = System.nanoTime()
+    private val ended = CountDownLatch(1)
+    private val text = StringBuilder()
+    private var thought = false
+    private var firstTokenMs = 0.0
+    private var failure: Throwable? = null
+
+    override fun onMessage(message: LiteRTMessage) {
+        val piece = Reply.of(message)
+        thought = thought || piece.thought
+        // Thought text goes to JS only: it isn't part of the reply.
+        val thinking = thoughtText(message)
+        if (thinking.isNotEmpty()) onToken(thinkingMarker(thinking))
+        if (piece.text.isEmpty()) return
+        if (text.isEmpty()) firstTokenMs = (System.nanoTime() - startTime) / 1e6
+        text.append(piece.text)
+        onToken(piece.text)
+    }
+
+    override fun onDone() = ended.countDown()
 
     override fun onError(throwable: Throwable) {
-        // Record the failure first: the done token releases the waiting
-        // worker, which then reads it.
-        onFailure?.invoke(throwable)
-        if (throwable is CancellationException) {
-            // A cancel (close/unload/reset mid-stream) is a deliberate stop, not
-            // a failure to show: end the stream without error text. The promise
-            // still rejects with CANCELLED.
-            onToken("", true)
-        } else {
-            Log.e("StreamingCallbackListener", "Async generation failed", throwable)
-            onToken("Error: ${throwable.message}", true)
-        }
+        failure = throwable
+        ended.countDown()
+    }
+
+    /** The whole reply, once the stream has ended. Throws what it failed with. */
+    fun await(): Reply {
+        ended.await()
+        failure?.let { throw it }
+        return Reply(text.toString(), thought, firstTokenMs)
     }
 }

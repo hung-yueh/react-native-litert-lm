@@ -1,12 +1,15 @@
 package com.margelo.nitro.dev.litert.litertlm
 
 import com.google.ai.edge.litertlm.BenchmarkInfo
+import com.google.ai.edge.litertlm.Contents
 import com.google.ai.edge.litertlm.ExperimentalApi
 import com.google.ai.edge.litertlm.ExperimentalFlags
+import com.google.ai.edge.litertlm.ToolCall
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -16,77 +19,47 @@ import java.util.concurrent.CancellationException
 @RunWith(RobolectricTestRunner::class)
 class StreamingCallbackListenerTest {
 
-    /** Every callback in order, so a test can check the failure lands before the done token. */
-    private val events = mutableListOf<String>()
-    private var failure: Throwable? = null
-
-    private fun listener() = StreamingCallbackListener(
-        onToken = { token, done -> events += "token($token, $done)" },
-        responseBuilder = StringBuilder(),
-        history = mutableListOf(),
-        userMessage = "hi",
-        onStatsReady = {},
-        onFailure = { e ->
-            failure = e
-            events += "failure"
-        },
-    )
+    private val tokens = mutableListOf<String>()
+    private val listener = StreamingCallbackListener { tokens += it }
 
     @Test
-    fun aCancelledStreamEndsWithoutErrorText() {
+    fun aFailedStreamThrowsWhatItFailedWith() {
         // How the SDK reports a stream that close(), unload() or a reset cancelled.
         val cancel = CancellationException("Task cancelled")
-        listener().onError(cancel)
-        assertEquals(listOf("failure", "token(, true)"), events)
-        assertSame(cancel, failure)
-    }
-
-    @Test
-    fun aFailedStreamRecordsTheErrorBeforeTheDoneToken() {
-        // The done token wakes the worker, which reads the failure right away.
-        listener().onError(RuntimeException("RESOURCE_EXHAUSTED: out of memory"))
-        assertEquals(listOf("failure", "token(Error: RESOURCE_EXHAUSTED: out of memory, true)"), events)
+        listener.onError(cancel)
+        assertSame(cancel, assertThrows(CancellationException::class.java) { listener.await() })
+        assertTrue(tokens.isEmpty())
     }
 
     @Test
     fun thoughtTextStreamsInItsMarkersAndStaysOutOfTheReply() {
-        val reply = StringBuilder()
-        val history = mutableListOf<Message>()
-        val listener = StreamingCallbackListener(
-            onToken = { token, done -> events += "token($token, $done)" },
-            responseBuilder = reply,
-            history = history,
-            userMessage = "hi",
-            onStatsReady = {},
-        )
-        listener.onMessage(
-            com.google.ai.edge.litertlm.Message.model(
-                com.google.ai.edge.litertlm.Contents.of(""), emptyList(), mapOf("thought" to "Two plus two"),
-            ),
-        )
-        listener.onMessage(com.google.ai.edge.litertlm.Message.model("It is 4."))
+        listener.onMessage(LiteRTMessage.model(Contents.of(""), emptyList(), mapOf("thought" to "Two plus two")))
+        listener.onMessage(LiteRTMessage.model("It is 4."))
         listener.onDone()
-        assertEquals(
-            listOf(
-                "token(<litertlm:thinking>Two plus two</litertlm:thinking>, false)",
-                "token(, false)",
-                "token(It is 4., false)",
-                "token(, true)",
-            ),
-            events,
+        assertEquals(listOf("<litertlm:thinking>Two plus two</litertlm:thinking>", "It is 4."), tokens)
+        val reply = listener.await()
+        assertEquals("It is 4.", reply.text)
+        assertTrue(reply.thought)
+    }
+
+    @Test
+    fun aToolCallArrivesInItsMarkers() {
+        listener.onMessage(
+            LiteRTMessage.model(Contents.of(emptyList()), listOf(ToolCall("get_time", mapOf("city" to "Oslo")))),
         )
-        assertEquals("It is 4.", reply.toString())
-        assertEquals("It is 4.", history.single().content)
+        listener.onDone()
+        val marker = """<tool_call>{"name":"get_time","arguments":{"city":"Oslo"}}</tool_call>"""
+        assertEquals(listOf(marker), tokens)
+        assertEquals(marker, listener.await().text)
     }
 
     @Test
     fun theMessageThatEndsATurnSendsNoToken() {
         // LiteRT-LM 0.21 ends a stream with a message that has no content.
-        val listener = listener()
-        listener.onMessage(com.google.ai.edge.litertlm.Message.model("4"))
-        listener.onMessage(com.google.ai.edge.litertlm.Message.model())
+        listener.onMessage(LiteRTMessage.model())
         listener.onDone()
-        assertEquals(listOf("token(4, false)", "token(, true)"), events)
+        assertTrue(tokens.isEmpty())
+        assertEquals("no text came, so there is no first token to time", 0.0, listener.await().firstTokenMs!!, 0.0)
     }
 
     private val engine = BenchmarkInfo(
@@ -98,25 +71,6 @@ class StreamingCallbackListenerTest {
         lastPrefillTokensPerSecond = 200.0,
         lastDecodeTokensPerSecond = 64.0,
     )
-
-    @Test
-    fun aStreamedMessageTakesItsCountsFromTheEngineAndTimesItsOwnFirstToken() {
-        var stats: GenerationStats? = null
-        val listener = StreamingCallbackListener(
-            onToken = { _, _ -> },
-            responseBuilder = StringBuilder("a reply"),
-            history = mutableListOf(),
-            userMessage = "hi",
-            onStatsReady = { stats = it },
-            engineStats = { engine },
-        )
-        listener.onDone()
-        assertEquals(20.0, stats!!.promptTokens, 0.0)
-        assertEquals(128.0, stats!!.completionTokens, 0.0)
-        assertEquals(148.0, stats!!.totalTokens, 0.0)
-        assertEquals(64.0, stats!!.tokensPerSecond, 0.0)
-        assertEquals("no chunk arrived, so no first token", 0.0, stats!!.timeToFirstToken, 0.0)
-    }
 
     @Test
     fun aMessageWithTheEngineNumbersReportsTheLastTurns() {

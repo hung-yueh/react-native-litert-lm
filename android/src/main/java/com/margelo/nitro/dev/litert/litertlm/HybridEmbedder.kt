@@ -10,9 +10,7 @@ import com.margelo.nitro.core.Promise
 import dev.litert.litertlm.LiteRTLMInitProvider
 import java.io.File
 import java.nio.ByteOrder
-import java.util.concurrent.LinkedBlockingQueue
-import java.util.concurrent.ThreadPoolExecutor
-import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
 import com.google.ai.edge.litertlm.EmbeddingOptions as SdkEmbeddingOptions
 
 /**
@@ -23,19 +21,9 @@ import com.google.ai.edge.litertlm.EmbeddingOptions as SdkEmbeddingOptions
 @DoNotStrip
 @Keep
 class HybridEmbedder : HybridEmbedderSpec() {
-    /**
-     * Engine work runs here, one task at a time in call order (like the iOS
-     * serial queue), so the JS thread never waits on it. The thread exits
-     * when idle.
-     */
-    private val worker = ThreadPoolExecutor(0, 1, 30L, TimeUnit.SECONDS, LinkedBlockingQueue<Runnable>()) { task ->
-        Thread(task, "litert-embedding").apply { isDaemon = true }
-    }
+    private val worker = EngineWorker("litert-embedding")
 
-    /** Serializes the blocking bodies, which on-device tests also call directly. */
-    private val lock = Any()
-
-    @Volatile
+    /** Used on [worker] only. */
     private var engine: EmbeddingEngine? = null
 
     /** What the JS thread reads; cleared at once by [close]. */
@@ -48,76 +36,59 @@ class HybridEmbedder : HybridEmbedderSpec() {
     override val memorySize: Long
         get() = loadedModelSizeBytes
 
-    private fun <T> onWorker(run: () -> T): Promise<T> {
-        val promise = Promise<T>()
-        worker.execute {
-            try {
-                promise.resolve(run())
-            } catch (e: Throwable) {
-                promise.reject(e)
-            }
-        }
-        return promise
-    }
-
     // ── Lifecycle ───────────────────────────────────────────────────────────
 
     override fun loadModel(modelPath: String, config: EmbedderConfig?): Promise<Unit> =
-        onWorker { loadModelBlocking(modelPath, config) }
+        worker.run { loadModelBlocking(modelPath, config) }
 
     /** The body of [loadModel]; internal so on-device tests can call it directly. */
     internal fun loadModelBlocking(modelPath: String, config: EmbedderConfig?) {
-        synchronized(lock) {
-            unloadInternal()
-            if (!File(modelPath).exists()) {
-                throw LiteRTLMNativeException("load", "NOT_FOUND", "MODEL_NOT_FOUND", "Model file not found: $modelPath")
-            }
-            // Encoders default to the bundle's own declaration; an explicit
-            // backend wins. Bundle metadata can claim an encoder the file lacks
-            // (audio has no signal to check), so retry without encoders the
-            // caller didn't ask for — a failed creation is fast.
-            val plan = ModelBundle.encoderPlan(modelPath)
-            val vision = config?.visionBackend ?: plan?.vision
-            val audio = config?.audioBackend ?: plan?.audio
-            val attempts = listOf(
-                vision to audio,
-                vision to config?.audioBackend,
-                config?.visionBackend to audio,
-                config?.visionBackend to config?.audioBackend,
-            ).distinct()
-            var lastError: Exception? = null
-            for ((attemptVision, attemptAudio) in attempts) {
-                val engineConfig = EmbeddingEngineConfig(
-                    modelPath = modelPath,
-                    backend = (config?.backend ?: Backend.CPU).toSdk(),
-                    visionBackend = attemptVision?.toSdk(),
-                    audioBackend = attemptAudio?.toSdk(),
-                    cacheDir = LiteRTLMInitProvider.applicationContext?.cacheDir?.absolutePath,
-                    maxInputLength = config?.maxInputLength?.toInt(),
-                    visionTokensPerImage = config?.visionTokensPerImage?.toInt(),
-                    activationDataType = config?.activationDataType?.toSdk(),
-                )
-                try {
-                    engine = EmbeddingEngine(engineConfig).also { it.initialize() }
-                    loadedModelSizeBytes = File(modelPath).length()
-                    ready = true
-                    return
-                } catch (e: Exception) {
-                    lastError = e
-                }
-            }
-            throw LiteRTLMNativeException.from(
-                "load", "Failed to create the embedding engine",
-                lastError ?: IllegalStateException("no engine was created"),
-            )
+        freeEngine()
+        if (!File(modelPath).exists()) {
+            throw LiteRTLMNativeException("load", "NOT_FOUND", "MODEL_NOT_FOUND", "Model file not found: $modelPath")
         }
+        // Encoders default to the bundle's own declaration; an explicit
+        // backend wins. Bundle metadata can claim an encoder the file lacks
+        // (audio has no signal to check), so retry without encoders the
+        // caller didn't ask for — a failed creation is fast.
+        val plan = ModelBundle.encoderPlan(modelPath)
+        val vision = config?.visionBackend ?: plan?.vision
+        val audio = config?.audioBackend ?: plan?.audio
+        val attempts = listOf(
+            vision to audio,
+            vision to config?.audioBackend,
+            config?.visionBackend to audio,
+            config?.visionBackend to config?.audioBackend,
+        ).distinct()
+        var lastError: Exception? = null
+        for ((attemptVision, attemptAudio) in attempts) {
+            val engineConfig = EmbeddingEngineConfig(
+                modelPath = modelPath,
+                backend = (config?.backend ?: Backend.CPU).toSdk(),
+                visionBackend = attemptVision?.toSdk(),
+                audioBackend = attemptAudio?.toSdk(),
+                cacheDir = LiteRTLMInitProvider.applicationContext?.cacheDir?.absolutePath,
+                maxInputLength = config?.maxInputLength?.toInt(),
+                visionTokensPerImage = config?.visionTokensPerImage?.toInt(),
+                activationDataType = config?.activationDataType?.toSdk(),
+            )
+            try {
+                engine = EmbeddingEngine(engineConfig).also { it.initialize() }
+                loadedModelSizeBytes = File(modelPath).length()
+                ready = true
+                return
+            } catch (e: Exception) {
+                lastError = e
+            }
+        }
+        throw LiteRTLMNativeException.from("load", "Failed to create the embedding engine", lastError!!)
     }
 
     override fun isReady(): Boolean = ready
 
     override fun getMemoryUsage(): MemoryUsage = HybridLiteRTLM.processMemoryUsage()
 
-    override fun unload(): Promise<Unit> = onWorker { synchronized(lock) { unloadInternal() } }
+    override fun unload(): Promise<Unit> = worker.run { freeEngine() }
 
     /**
      * Returns at once: the instance reports not-ready immediately, and the
@@ -125,10 +96,18 @@ class HybridEmbedder : HybridEmbedderSpec() {
      */
     override fun close() {
         ready = false
-        worker.execute { synchronized(lock) { unloadInternal() } }
+        worker.run { freeEngine() }
     }
 
-    private fun unloadInternal() {
+    /**
+     * Frees the engine of an embedder that JS dropped without close(), on a
+     * thread of its own: Android 8 to 12 shuts a dropped thread pool down.
+     */
+    protected fun finalize() {
+        if (engine != null) thread(name = "litert-finalize") { freeEngine() }
+    }
+
+    private fun freeEngine() {
         ready = false
         try {
             engine?.close()
@@ -146,7 +125,7 @@ class HybridEmbedder : HybridEmbedderSpec() {
         } catch (e: Exception) {
             return Promise.rejected(e)
         }
-        return onWorker { embedBlocking(inputs.map { it() }, options) }
+        return worker.run { embedBlocking(inputs.map { it() }, options) }
     }
 
     override fun embedBatch(inputs: Array<Array<MultimodalPart>>, options: EmbeddingOptions?): Promise<Array<ArrayBuffer>> {
@@ -155,33 +134,23 @@ class HybridEmbedder : HybridEmbedderSpec() {
         } catch (e: Exception) {
             return Promise.rejected(e)
         }
-        return onWorker { embedBatchBlocking(batch.map { group -> group.map { it() } }, options) }
+        return worker.run { embedBatchBlocking(batch.map { group -> group.map { it() } }, options) }
     }
 
-    internal fun embedBlocking(inputs: List<InputData>, options: EmbeddingOptions?): ArrayBuffer =
-        synchronized(lock) {
-            val response = try {
-                requireEngine().computeEmbedding(inputs, options.toSdk())
-            } catch (e: LiteRTLMNativeException) {
-                throw e
-            } catch (e: Exception) {
-                throw LiteRTLMNativeException.from("embed", "Embedding failed", e)
-            }
-            response.embedding.toArrayBuffer()
-        }
+    internal fun embedBlocking(inputs: List<InputData>, options: EmbeddingOptions?): ArrayBuffer = try {
+        requireEngine().computeEmbedding(inputs, options.toSdk()).embedding.toArrayBuffer()
+    } catch (e: Exception) {
+        throw LiteRTLMNativeException.from("embed", "Embedding failed", e)
+    }
 
-    internal fun embedBatchBlocking(batch: List<List<InputData>>, options: EmbeddingOptions?): Array<ArrayBuffer> =
-        synchronized(lock) {
-            if (batch.isEmpty()) return@synchronized emptyArray()
-            val responses = try {
-                requireEngine().computeEmbeddingBatch(batch, options.toSdk())
-            } catch (e: LiteRTLMNativeException) {
-                throw e
-            } catch (e: Exception) {
-                throw LiteRTLMNativeException.from("embed", "Batch embedding failed", e)
-            }
-            responses.map { it.embedding.toArrayBuffer() }.toTypedArray()
+    internal fun embedBatchBlocking(batch: List<List<InputData>>, options: EmbeddingOptions?): Array<ArrayBuffer> {
+        if (batch.isEmpty()) return emptyArray()
+        return try {
+            requireEngine().computeEmbeddingBatch(batch, options.toSdk()).map { it.embedding.toArrayBuffer() }.toTypedArray()
+        } catch (e: Exception) {
+            throw LiteRTLMNativeException.from("embed", "Batch embedding failed", e)
         }
+    }
 
     private fun requireEngine(): EmbeddingEngine =
         engine ?: throw LiteRTLMNativeException(
@@ -218,8 +187,7 @@ private fun media(path: String?, buffer: ArrayBuffer?, label: String, make: (Byt
         }
     }
     if (buffer != null) {
-        val source = buffer.getBuffer(false)
-        val bytes = ByteArray(source.remaining()).also { source.get(it) }
+        val bytes = buffer.toByteArray()
         return { make(bytes) }
     }
     throw LiteRTLMNativeException("embed", "INVALID_ARGUMENT", "INVALID_INPUT", "$label part needs a path or a buffer")

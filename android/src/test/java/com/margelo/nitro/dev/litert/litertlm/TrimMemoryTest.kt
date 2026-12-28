@@ -80,8 +80,7 @@ class TrimMemoryTest {
         // the app has to be able to recover with loadModel().
         LiteRTLMRegistry.onTrimMemory(ComponentCallbacks2.TRIM_MEMORY_COMPLETE)
 
-        val promise = bridge.loadModel("/nonexistent/model.litertlm", null)
-        assertTrue("Promise should be completed", promise.isCompleted)
+        val promise = bridge.loadModel("/nonexistent/model.litertlm", null).settled()
         val errMsg = promise.error?.message ?: promise.error?.cause?.message ?: ""
         assertFalse("loadModel must not be refused as closed after a trim, got: $errMsg",
             errMsg.contains("instance is closed"))
@@ -90,8 +89,7 @@ class TrimMemoryTest {
     @Test
     fun testCloseStillRefusesLoadModel() {
         bridge.close()
-        val promise = bridge.loadModel("/nonexistent/model.litertlm", null)
-        assertTrue("Promise should be completed", promise.isCompleted)
+        val promise = bridge.loadModel("/nonexistent/model.litertlm", null).settled()
         val errMsg = promise.error?.message ?: promise.error?.cause?.message ?: ""
         assertTrue("Expected closed-instance error, got: $errMsg",
             errMsg.contains("instance is closed"))

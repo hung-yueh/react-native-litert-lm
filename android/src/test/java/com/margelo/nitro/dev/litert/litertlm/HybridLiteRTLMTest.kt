@@ -12,6 +12,13 @@ import com.google.ai.edge.litertlm.Content
 import com.google.ai.edge.litertlm.LoraConfig
 import com.google.ai.edge.litertlm.SamplerConfig
 import com.google.ai.edge.litertlm.ThinkingConfig
+import com.margelo.nitro.core.Promise
+
+/** Waits for work queued on an instance's engine thread. */
+internal fun <T> Promise<T>.settled(): Promise<T> {
+    while (!isCompleted) Thread.sleep(1)
+    return this
+}
 
 @RunWith(RobolectricTestRunner::class)
 class HybridLiteRTLMTest {
@@ -74,9 +81,7 @@ class HybridLiteRTLMTest {
 
     @Test
     fun testSendMessageWithImageAsyncRejectsWithoutModel() {
-        val promise = bridge.sendMessageWithImageAsync("hello", "/tmp/image.jpg") { _, _ -> }
-        assertNotNull("Promise should not be null", promise)
-        assertTrue("Promise should be completed", promise.isCompleted)
+        val promise = bridge.sendMessageWithImageAsync("hello", "/tmp/image.jpg") { _, _ -> }.settled()
         assertNotNull("Promise should have rejected without model", promise.error)
         val errMsg = promise.error!!.message ?: promise.error!!.cause?.message ?: ""
         assertTrue("Expected no-model error, got: $errMsg",
@@ -85,9 +90,7 @@ class HybridLiteRTLMTest {
 
     @Test
     fun testSendMessageWithAudioAsyncRejectsWithoutModel() {
-        val promise = bridge.sendMessageWithAudioAsync("hello", "/tmp/audio.wav") { _, _ -> }
-        assertNotNull("Promise should not be null", promise)
-        assertTrue("Promise should be completed", promise.isCompleted)
+        val promise = bridge.sendMessageWithAudioAsync("hello", "/tmp/audio.wav") { _, _ -> }.settled()
         assertNotNull("Promise should have rejected without model", promise.error)
         val errMsg = promise.error!!.message ?: promise.error!!.cause?.message ?: ""
         assertTrue("Expected no-model error, got: $errMsg",
@@ -98,8 +101,7 @@ class HybridLiteRTLMTest {
     fun testAMediaPartWithNeitherPathNorBufferIsRefused() {
         for ((type, label) in listOf(PartType.IMAGE to "Image", PartType.AUDIO to "Audio")) {
             val part = MultimodalPart(type, text = null, path = null, imageBuffer = null, audioBuffer = null, name = null, responseJson = null)
-            val promise = bridge.execute(arrayOf(MultimodalPartFactories.textPart("What is this?"), part), null, null)
-            while (!promise.isCompleted) { Thread.sleep(1) }
+            val promise = bridge.execute(arrayOf(MultimodalPartFactories.textPart("What is this?"), part), null, null).settled()
             assertEquals(
                 "[LiteRTLM:execute:INVALID_ARGUMENT:INVALID_INPUT] $label part needs a path or a buffer",
                 promise.error?.message,
@@ -125,14 +127,10 @@ class HybridLiteRTLMTest {
         loadedPathField.isAccessible = true
         loadedPathField.set(bridge, "/path/to/my_loaded_model.litertlm")
 
-        val promise1 = bridge.deleteModel("other_model.litertlm")
-        assertNotNull(promise1)
-        while (!promise1.isCompleted) { Thread.sleep(10) }
+        bridge.deleteModel("other_model.litertlm").settled()
         assertEquals("/path/to/my_loaded_model.litertlm", loadedPathField.get(bridge))
 
-        val promise2 = bridge.deleteModel("my_loaded_model.litertlm")
-        assertNotNull(promise2)
-        while (!promise2.isCompleted) { Thread.sleep(10) }
+        bridge.deleteModel("my_loaded_model.litertlm").settled()
         assertNull(loadedPathField.get(bridge))
     }
 
@@ -230,8 +228,7 @@ class HybridLiteRTLMTest {
         val configField = HybridLiteRTLM::class.java.getDeclaredField("config").apply { isAccessible = true }
         for (config in listOf(fullConfig, null)) {
             // The model file doesn't exist, so the load rejects, after taking its config.
-            val promise = bridge.loadModel("/nonexistent/model.litertlm", config)
-            while (!promise.isCompleted) { Thread.sleep(10) }
+            val promise = bridge.loadModel("/nonexistent/model.litertlm", config).settled()
             assertNotNull("Load of a nonexistent model should reject", promise.error)
             assertSame(config, configField.get(bridge))
         }
@@ -274,50 +271,66 @@ class HybridLiteRTLMTest {
         assertEquals(1024, HybridLiteRTLM.conversationConfig(split).maxOutputToken)
     }
 
-    // ── Concurrency smoke: overlapping calls must not crash ─────────────────
+    // ── What JS sees changes with the call, before the engine follows ───────
+
+    private val transcript = """[{"role":"user","content":"My name is Ana."},{"role":"model","content":"Hi Ana!"}]"""
 
     @Test
-    fun testConcurrentExecuteAndUnloadDoesNotCrash() {
-        val errors = java.util.concurrent.ConcurrentLinkedQueue<Throwable>()
-        val threads = listOf(
-            Thread {
-                repeat(20) {
-                    try {
-                        val p = bridge.sendMessageAsync("hi") { _, _ -> }
-                        while (!p.isCompleted) { Thread.sleep(1) }
-                    } catch (t: Throwable) {
-                        // A "no model loaded" rejection is the expected outcome;
-                        // anything else (NPE, deadlock timeout, JNI crash) is not.
-                        if (t.message?.contains("No model loaded") != true) {
-                            errors.add(t)
-                        }
-                    }
-                }
-            },
-            Thread {
-                repeat(20) {
-                    try {
-                        bridge.unload()
-                        bridge.resetConversation(null, null, null, null)
-                    } catch (t: Throwable) {
-                        if (t.message?.contains("No model loaded") != true) {
-                            errors.add(t)
-                        }
-                    }
-                }
-            },
+    fun testAResetWithoutAModelOnlyReplacesTheTranscript() {
+        bridge.resetConversation(transcript, null, null, null)
+        assertEquals(listOf("My name is Ana.", "Hi Ana!"), bridge.getHistory().map { it.content })
+        assertEquals(-1.0, bridge.getContextTokenCount(), 0.0)
+        bridge.resetConversation(null, null, null, null)
+        assertTrue(bridge.getHistory().isEmpty())
+    }
+
+    @Test
+    fun testTheTranscriptEndsWithItsModel() {
+        val endings = mapOf<String, () -> Unit>(
+            "loadModel()" to { bridge.loadModel("/nonexistent/model.litertlm", null) },
+            "unload()" to { bridge.unload() },
+            "close()" to { bridge.close() },
         )
-        threads.forEach { it.start() }
-        threads.forEach { it.join(15_000) }
-        assertTrue("Concurrent execute/unload raised: ${errors.firstOrNull()}", errors.isEmpty())
+        for ((name, end) in endings) {
+            bridge.resetConversation(transcript, null, null, null)
+            end()
+            assertTrue("$name leaves nothing in getHistory()", bridge.getHistory().isEmpty())
+        }
+    }
+
+    @Test
+    fun testAMalformedSchemaIsAnInvalidInput() {
+        val options = ExecuteOptions(
+            responseSchema = "{not json", responseRegex = null, repetitionPenalty = null, presencePenalty = null,
+            frequencyPenalty = null, penaltyWindowSize = null, noRepeatNgramSize = null, noRepeatNgramWindowSize = null,
+            suppressTokens = null, maxOutputTokens = null, thinking = null, visualTokenBudget = null,
+        )
+        val promise = bridge.execute(arrayOf(MultimodalPartFactories.textPart("hi")), null, options).settled()
+        assertEquals("INVALID_ARGUMENT", (promise.error as LiteRTLMNativeException).status)
+    }
+
+    // ── Concurrency smoke: overlapping calls all settle ─────────────────────
+
+    @Test
+    fun testMessagesSentWhileAnotherThreadUnloadsAllReject() {
+        val unloader = Thread {
+            repeat(20) {
+                bridge.unload()
+                bridge.resetConversation(null, null, null, null)
+            }
+        }.apply { start() }
+        repeat(20) {
+            val error = bridge.sendMessageAsync("hi") { _, _ -> }.settled().error
+            assertTrue("got: $error", error?.message?.contains("MODEL_NOT_LOADED") == true)
+        }
+        unloader.join()
     }
 
     @Test
     fun testCloseReportsTheClosedStateAtOnce() {
         bridge.close()
         assertFalse(bridge.isReady())
-        val promise = bridge.execute(arrayOf(MultimodalPartFactories.textPart("hi")), null, null)
-        while (!promise.isCompleted) { Thread.sleep(1) }
+        val promise = bridge.execute(arrayOf(MultimodalPartFactories.textPart("hi")), null, null).settled()
         assertTrue("execute after close() must reject as not loaded, got: ${promise.error}",
             promise.error?.message?.contains("MODEL_NOT_LOADED") == true)
     }

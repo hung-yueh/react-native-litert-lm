@@ -29,9 +29,7 @@ import org.junit.runners.MethodSorters
 import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
-import kotlin.concurrent.thread
 
 /**
  * On-device integration tests that run REAL inference through the Kotlin
@@ -241,17 +239,6 @@ class HybridLiteRTLMInstrumentedTest {
         options: ExecuteOptions? = null,
     ): Pair<String, List<String>> = generateParts(llm, arrayOf(textPart(prompt)), options)
 
-    /** The context token count once it is known (a reset reads it in the background), or -1 after 10 s. */
-    private fun knownContextTokens(llm: HybridLiteRTLM): Double {
-        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
-        var tokens = llm.getContextTokenCount()
-        while (tokens < 0 && System.nanoTime() < deadline) {
-            Thread.sleep(50)
-            tokens = llm.getContextTokenCount()
-        }
-        return tokens
-    }
-
     /** [generate] for any parts (e.g. tool results). */
     private fun generateParts(
         llm: HybridLiteRTLM,
@@ -406,6 +393,24 @@ class HybridLiteRTLMInstrumentedTest {
             "output does not match P[0-3]: '$response'",
             Regex("^P[0-3]$").matches(response.trim()),
         )
+    }
+
+    /** A constraint is its message's own: the next one in the conversation is free. */
+    @Test
+    fun test4b_aConstraintEndsWithItsMessage() {
+        val llm = engine(withTools = false)
+        llm.resetConversation(null, null, null, null)
+
+        val (constrained, _) = generate(
+            llm,
+            "My favorite color is teal. Pick a priority for a minor typo bug.",
+            options(responseRegex = "P[0-3]"),
+        )
+        assertTrue("got: $constrained", Regex("^P[0-3]$").matches(constrained.trim()))
+
+        val (free, _) = generate(llm, "What is my favorite color? Answer in one short sentence.")
+        println("[android-int] after a regex: $constrained | $free")
+        assertTrue("still constrained, or the turn is lost: $free", free.lowercase().contains("teal"))
     }
 
     /** ConversationConfig.initialMessages — the createConversation() switching primitive. */
@@ -595,7 +600,7 @@ class HybridLiteRTLMInstrumentedTest {
         releaseSharedEngine()
         val llm = HybridLiteRTLM()
         try {
-            llm.loadModelBlocking(model!!.absolutePath, llmConfig(chatTemplate = BANANA_TEMPLATE))
+            llm.loadNow(model!!.absolutePath, llmConfig(chatTemplate = BANANA_TEMPLATE))
             val (reply, _) = generate(llm, "What is the capital of France?", options(maxOutputTokens = 8.0))
             println("[android-int][template] reply: $reply")
             assertTrue("the custom chat template was not applied — got: $reply", reply.uppercase().contains("BANANA"))
@@ -617,7 +622,7 @@ class HybridLiteRTLMInstrumentedTest {
         val llm = HybridLiteRTLM()
         try {
             for (systemPrompt in listOf("Whatever the user says, reply with exactly one word: BANANA", null)) {
-                llm.loadModelBlocking(model!!.absolutePath, llmConfig(systemPrompt = systemPrompt))
+                llm.loadNow(model!!.absolutePath, llmConfig(systemPrompt = systemPrompt))
                 val (reply, _) = generate(llm, "What is the capital of France?", options(maxOutputTokens = 16.0))
                 println("[android-int][reload] system prompt: ${systemPrompt != null}, reply: $reply")
                 assertEquals("got: $reply", systemPrompt != null, reply.uppercase().contains("BANANA"))
@@ -627,13 +632,31 @@ class HybridLiteRTLMInstrumentedTest {
         }
     }
 
+    // ── Calls that end a conversation: at once for JS, and never waited out ──
+
+    private val essay = textPart("Write a long, detailed essay about the history of the bicycle.")
+
+    /** The time a call takes, which must stay in what a JS thread can spare. */
+    private fun assertQuick(label: String, call: () -> Unit) {
+        val start = System.nanoTime()
+        call()
+        val ms = (System.nanoTime() - start) / 1e6
+        println("[android-int][nonblocking] $label took ${"%.2f".format(ms)} ms")
+        assertTrue("$label blocked its caller for $ms ms", ms < 50)
+    }
+
+    private fun assertCancelled(label: String, message: com.margelo.nitro.core.Promise<String>) {
+        val error = awaitResult(message).exceptionOrNull()
+        assertNotNull("$label: the message finished instead of being cancelled", error)
+        val native = error as? LiteRTLMNativeException ?: error?.cause as? LiteRTLMNativeException
+        assertEquals("$label: $error", "CANCELLED", native?.status)
+    }
+
     /**
      * Calls the JS thread makes while a message generates return at once, and
      * a reset or close() cancels the message instead of waiting it out — the
-     * counterpart of the iOS suite's testJ. Through 0.7, close() could wait
-     * behind a whole load, and a reset or close() during a blocking send
-     * freed the conversation under it (the SDK's close() frees native state
-     * at once).
+     * counterpart of the iOS suite's testJ. Through 0.9, a reset could hold
+     * the JS thread for 2 s and more.
      */
     @Test
     fun testJ_jsThreadNeverWaitsForTheEngine() {
@@ -641,327 +664,129 @@ class HybridLiteRTLMInstrumentedTest {
         assumeTrue("No .litertlm pushed — skipping", model != null)
         ensureNativeInit()
         releaseSharedEngine()
-        val essay = arrayOf(textPart("Write a long, detailed essay about the history of the bicycle."))
         val long = options(maxOutputTokens = 512.0)
-        val limitMs = 50.0
-
-        fun ms(label: String, call: () -> Unit): Double {
-            val start = System.nanoTime()
-            call()
-            val elapsed = (System.nanoTime() - start) / 1e6
-            println("[android-int][nonblocking] $label took ${"%.2f".format(elapsed)} ms")
-            return elapsed
-        }
-        /** A message's outcome: the latch opens when it settles, with its error if it failed. */
-        class Sent(val settled: CountDownLatch = CountDownLatch(1), val error: AtomicReference<Throwable?> = AtomicReference(null))
-        fun send(llm: HybridLiteRTLM, onToken: ((String, Boolean) -> Unit)? = null): Sent {
-            val sent = Sent()
-            llm.execute(essay, onToken, long)
-                .then { sent.settled.countDown() }
-                .catch { sent.error.set(it); sent.settled.countDown() }
-            return sent
-        }
-        fun assertCancelled(label: String, sent: Sent) {
-            assertTrue("$label: the message never settled", sent.settled.await(30, TimeUnit.SECONDS))
-            val error = sent.error.get()
-            assertNotNull("$label: the message finished instead of being cancelled", error)
-            val native = error as? LiteRTLMNativeException ?: error?.cause as? LiteRTLMNativeException
-            assertEquals("$label: $error", "CANCELLED", native?.status)
-        }
-
         val llm = HybridLiteRTLM()
-        llm.loadModelBlocking(model!!.absolutePath, llmConfig())
+        llm.loadNow(model!!.absolutePath, llmConfig())
 
-        // A blocking send holds a worker — and the conversation — for many seconds.
-        var sent = send(llm)
+        var sent = llm.execute(arrayOf(essay), null, long)
         Thread.sleep(2_000)
-        assertTrue(ms("isReady") { assertTrue(llm.isReady()) } < limitMs)
-        assertTrue(ms("getHistory") { llm.getHistory() } < limitMs)
-        assertTrue(ms("getStats") { llm.getStats() } < limitMs)
-        assertTrue(ms("setMemoryWarningCallback") { llm.setMemoryWarningCallback { _, _ -> } } < limitMs)
-        assertTrue(ms("clearMemoryWarningCallback") { llm.clearMemoryWarningCallback() } < limitMs)
+        assertQuick("isReady") { assertTrue(llm.isReady()) }
+        assertQuick("getHistory") { assertTrue("a message still being answered is not in the transcript", llm.getHistory().isEmpty()) }
+        assertQuick("getStats") { llm.getStats() }
+        assertQuick("setMemoryWarningCallback") { llm.setMemoryWarningCallback { _, _ -> } }
+        assertQuick("clearMemoryWarningCallback") { llm.clearMemoryWarningCallback() }
 
-        // Reset cancels the message and waits only for it to return; the next
-        // message runs in the new conversation, without the cancelled one.
-        var started = System.nanoTime()
-        ms("resetConversation") { llm.resetConversation(null, null, null, null) }
+        // The next message runs in the new conversation, without the cancelled one.
+        assertQuick("resetConversation") { llm.resetConversation(null, null, null, null) }
         assertCancelled("reset", sent)
-        println("[android-int][nonblocking] reset cancelled the message in ${(System.nanoTime() - started) / 1_000_000} ms")
         val (hello, _) = generate(llm, "Say hello.", options(maxOutputTokens = 16.0))
         assertTrue(hello.isNotBlank())
         assertEquals("the cancelled message must stay out of the transcript",
             listOf(Role.USER, Role.MODEL), llm.getHistory().map { it.role })
+        assertTrue("no context token count after a message", llm.getContextTokenCount() > 0)
 
-        // Reset mid-stream: the old conversation's count is gone at once, and
-        // the new conversation's is read in the background, without waiting
-        // for its first message.
-        val beforeReset = llm.getContextTokenCount()
-        val streaming = CountDownLatch(1)
-        sent = send(llm) { token, done -> if (!done && token.isNotEmpty()) streaming.countDown() }
-        assertTrue("no streamed token", streaming.await(GENERATE_TIMEOUT_SEC, TimeUnit.SECONDS))
-        ms("resetConversation mid-stream") { llm.resetConversation(null, null, null, null) }
-        val atOnce = llm.getContextTokenCount()
-        assertCancelled("reset mid-stream", sent)
-        val read = knownContextTokens(llm)
-        println("[android-int][nonblocking] context tokens before the reset $beforeReset, at once $atOnce, read $read")
-        assertTrue("no context token count after the reset: $read", read >= 0)
-        assertTrue("the old conversation's count after a reset: $atOnce", atOnce == -1.0 || atOnce == read)
-        generate(llm, "Say hello.", options(maxOutputTokens = 16.0))
-        assertTrue("no context token count after the next message", llm.getContextTokenCount() > read)
+        // Mid-stream: a cancel is a deliberate stop, so the stream ends without error text.
+        fun stream(llm: HybridLiteRTLM): Pair<com.margelo.nitro.core.Promise<String>, AtomicReference<String?>> {
+            val firstToken = CountDownLatch(1)
+            val lastToken = AtomicReference<String?>(null)
+            val message = llm.execute(arrayOf(essay), { token, done ->
+                if (done) lastToken.set(token) else firstToken.countDown()
+            }, long)
+            assertTrue("no streamed token", firstToken.await(GENERATE_TIMEOUT_SEC, TimeUnit.SECONDS))
+            return message to lastToken
+        }
+        val (streamed, streamEnd) = stream(llm)
+        assertQuick("resetConversation mid-stream") { llm.resetConversation(null, null, null, null) }
+        assertEquals("a new conversation is empty", 0.0, llm.getContextTokenCount(), 0.0)
+        assertCancelled("reset mid-stream", streamed)
+        assertEquals("a cancelled stream must end with an empty done token", "", streamEnd.get())
 
-        // close() during a blocking send: not ready at once, the message
-        // cancelled, and the engine freed once it has returned.
-        sent = send(llm)
+        // close(): not ready at once, and the engine freed once the message has returned.
+        sent = llm.execute(arrayOf(essay), null, long)
         Thread.sleep(2_000)
-        started = System.nanoTime()
-        assertTrue(ms("close") { llm.close() } < limitMs)
+        val started = System.nanoTime()
+        assertQuick("close") { llm.close() }
         assertFalse(llm.isReady())
         assertCancelled("close", sent)
         Teardowns.await(Teardowns.mark())
         val closeSec = (System.nanoTime() - started) / 1e9
         assertTrue("close() must cancel the message, not wait it out ($closeSec s)", closeSec < 10)
-
-        // close() mid-stream: the stream is cancelled, and the release — which
-        // waits for the stream to return — completes.
-        val streamer = HybridLiteRTLM()
-        streamer.loadModelBlocking(model.absolutePath, llmConfig())
-        val firstToken = CountDownLatch(1)
-        val lastToken = AtomicReference<String?>(null)
-        sent = send(streamer) { token, done ->
-            if (!done && token.isNotEmpty()) firstToken.countDown()
-            if (done) lastToken.set(token)
-        }
-        assertTrue("no streamed token", firstToken.await(GENERATE_TIMEOUT_SEC, TimeUnit.SECONDS))
-        assertTrue(ms("close mid-stream") { streamer.close() } < limitMs)
-        assertCancelled("close mid-stream", sent)
-        // A cancel is a deliberate stop: the stream ends without error text.
-        assertEquals("a cancelled stream must end with an empty done token", "", lastToken.get())
-        Teardowns.await(Teardowns.mark())
     }
 
-    /**
-     * A reset reads the new conversation's count on a background thread,
-     * claimed like a message. Holding that read (through readContextTokens)
-     * puts a message, a second reset, close() or unload() inside it.
-     */
+    /** The engine can't be interrupted while it takes in a prompt; the JS thread still doesn't wait for it. */
     @Test
-    fun testJb_resetReadsTheCountInTheBackground() {
+    fun testJb_callsDuringALongPrefillReturnAtOnce() {
         val model = modelFile()
         assumeTrue("No .litertlm pushed — skipping", model != null)
         ensureNativeInit()
         releaseSharedEngine()
-        Teardowns.await(Teardowns.mark())
-        val short = options(maxOutputTokens = 16.0)
-
-        fun ms(label: String, call: () -> Unit): Double {
-            val start = System.nanoTime()
-            call()
-            val elapsed = (System.nanoTime() - start) / 1e6
-            println("[android-int][reset-count] $label took ${"%.2f".format(elapsed)} ms")
-            return elapsed
-        }
-
-        /** Holds the [n]-th background read (counting from 1) before or after it reads the engine. */
-        class HeldRead(llm: HybridLiteRTLM, private val n: Int, private val afterEngine: Boolean) {
-            val reached = CountDownLatch(1)
-            val release = CountDownLatch(1)
-            /** Counted down when the held read hands its count back to the library. */
-            val finished = CountDownLatch(1)
-            @Volatile var engineMs = -1.0
-            val calls = AtomicInteger()
-            init {
-                val read = llm.readContextTokens
-                llm.readContextTokens = { conversation ->
-                    val held = calls.incrementAndGet() == n
-                    if (held && !afterEngine) { reached.countDown(); release.await(60, TimeUnit.SECONDS) }
-                    val start = System.nanoTime()
-                    read(conversation).also {
-                        if (held) engineMs = (System.nanoTime() - start) / 1e6
-                        if (held && afterEngine) { reached.countDown(); release.await(60, TimeUnit.SECONDS) }
-                        if (held) finished.countDown()
-                    }
-                }
-            }
-        }
-
+        // About 1,800 tokens: several seconds on a CPU
+        val book = textPart("The quick brown fox jumps over the lazy dog. ".repeat(180))
         val llm = HybridLiteRTLM()
-        llm.loadModelBlocking(model!!.absolutePath, llmConfig())
-        val read = llm.readContextTokens
         try {
-            // Without a transcript the count is read at once, system prompt or not.
-            llm.resetConversation(null, null, null, null)
-            val empty = knownContextTokens(llm)
-            llm.resetConversation(null, "You are a pirate. Begin every reply with the word Arr.", null, null)
-            val prompted = knownContextTokens(llm)
-            println("[android-int][reset-count] after a reset $empty, with a system prompt $prompted")
-            assertTrue("no count after a reset: $empty", empty >= 0)
-            assertTrue("no count after a reset with a system prompt: $prompted", prompted >= 0)
+            llm.loadNow(model!!.absolutePath, llmConfig())
+            val taking = llm.execute(arrayOf(book), null, null)
+            Thread.sleep(500)
+            assertQuick("resetConversation during a prefill") { llm.resetConversation(null, null, null, null) }
+            lateinit var next: com.margelo.nitro.core.Promise<String>
+            assertQuick("execute right after it") { next = llm.execute(arrayOf(textPart("Say hello.")), null, options(maxOutputTokens = 16.0)) }
+            assertCancelled("a message whose prompt was being taken in", taking)
+            assertTrue("the next message runs", awaitResult(next).getOrThrow().isNotBlank())
 
-            // A message sent right after a reset ends with its own count, 20 times.
-            fun hello(): Pair<String, Double> {
-                val (reply, _) = generate(llm, "Say hello.", short)
-                Thread.sleep(1_000)
-                return reply to llm.getContextTokenCount()
-            }
-            llm.resetConversation(null, null, null, null)
-            knownContextTokens(llm)
-            val (firstReply, firstCount) = hello()
-            println("[android-int][reset-count] reference: $firstCount, '$firstReply'")
-            var compared = 0
-            repeat(20) { i ->
-                val started = System.nanoTime()
-                llm.resetConversation(null, null, null, null)
-                val (reply, count) = hello()
-                Thread.sleep(1_000)
-                val later = llm.getContextTokenCount()
-                val sec = (System.nanoTime() - started) / 1e9
-                println("[android-int][reset-count] message right after a reset #${i + 1}: $count, 1 s later $later, ${"%.1f".format(sec)} s" +
-                    if (reply == firstReply) "" else ", reply differs: '$reply'")
-                assertTrue("#${i + 1} took $sec s", sec < 60)
-                assertTrue("#${i + 1}: no count after the message: $count", count > 0)
-                assertEquals("#${i + 1}: the count moved after the message", count, later, 0.0)
-                if (reply == firstReply) {
-                    assertEquals("#${i + 1}: not the message's own count", firstCount, count, 0.0)
-                    compared++
-                }
-            }
-            println("[android-int][reset-count] $compared of 20 had the reference reply")
-
-            // The read has its number, then a message finishes: the message's count stays.
-            run {
-                val hold = HeldRead(llm, 1, afterEngine = true)
-                llm.resetConversation(null, null, null, null)
-                assertTrue("the read never ran", hold.reached.await(10, TimeUnit.SECONDS))
-                generate(llm, "Say hello.", short)
-                val message = llm.getContextTokenCount()
-                hold.release.countDown()
-                Thread.sleep(1_000)
-                val after = llm.getContextTokenCount()
-                println("[android-int][reset-count] read held after the engine: message $message, after the read $after")
-                assertTrue("no count after the message: $message", message > 0)
-                assertEquals("a stale read replaced the message's count", message, after, 0.0)
-                llm.readContextTokens = read
-            }
-
-            // A message starts while the read is held, before or after it reads the
-            // engine, and the read is let go mid-decode: it records nothing, so the
-            // count stays -1 while the message generates and is then the message's own.
-            for (afterEngine in listOf(false, true)) {
-                val hold = HeldRead(llm, 1, afterEngine)
-                llm.resetConversation(null, null, null, null)
-                assertTrue("the read never ran", hold.reached.await(10, TimeUnit.SECONDS))
-                val firstToken = CountDownLatch(1)
-                val done = CountDownLatch(1)
-                // Long enough to still be generating at the check on a fast backend
-                llm.execute(arrayOf(textPart("Write a long, detailed essay about the history of the bicycle.")), { token, isDone ->
-                    if (!isDone && token.isNotEmpty()) firstToken.countDown()
-                    if (isDone) done.countDown()
-                }, options(maxOutputTokens = 512.0))
-                assertTrue("no streamed token", firstToken.await(GENERATE_TIMEOUT_SEC, TimeUnit.SECONDS))
-                hold.release.countDown()
-                if (afterEngine) {
-                    assertTrue("the held read never finished", hold.finished.await(10, TimeUnit.SECONDS))
-                    // What it hands back is recorded (or not) under the lock right after
-                    Thread.sleep(50)
-                } else {
-                    // Let go before the engine, the read waits for the message to end: no signal to wait for
-                    Thread.sleep(300)
-                }
-                val generating = llm.getContextTokenCount()
-                val stillGenerating = done.count == 1L
-                assertTrue("the message never finished", done.await(60, TimeUnit.SECONDS))
-                val message = llm.getContextTokenCount()
-                Thread.sleep(1_000)
-                val after = llm.getContextTokenCount()
-                println("[android-int][reset-count] read held ${if (afterEngine) "after" else "before"} the engine, let go mid-decode: " +
-                    "the engine answered it in ${"%.1f".format(hold.engineMs)} ms; count while generating $generating, " +
-                    "after the message $message, 1 s later $after")
-                assertTrue("the message finished before the check", stillGenerating)
-                assertEquals("the count moved while the message generated", -1.0, generating, 0.0)
-                assertTrue("no count after the message: $message", message > 0)
-                assertEquals("the read changed the message's count", message, after, 0.0)
-                llm.readContextTokens = read
-            }
-
-            // A second reset while the first read holds its claim, let go during the
-            // reset's 2 s wait: the reset waits for it, and the second count lands.
-            run {
-                val hold = HeldRead(llm, 1, afterEngine = true)
-                llm.resetConversation(null, null, null, null)
-                assertTrue("the read never ran", hold.reached.await(10, TimeUnit.SECONDS))
-                val letGo = thread { Thread.sleep(500); hold.release.countDown() }
-                ms("resetConversation while the first read is held for 0.5 s") { llm.resetConversation(null, null, null, null) }
-                letGo.join()
-                val second = knownContextTokens(llm)
-                Thread.sleep(1_000)
-                val after = llm.getContextTokenCount()
-                println("[android-int][reset-count] second reset: $second, 1 s later $after")
-                assertTrue("the second reset's count never landed: $second", second >= 0)
-                assertEquals("the first read changed the second reset's count", second, after, 0.0)
-                llm.readContextTokens = read
-            }
-
-            // A second reset while the first read holds its claim past the reset's
-            // 2 s wait, as a cancelled message that hasn't returned would: no read
-            // starts while that claim is out, so the count stays -1, also once the
-            // first read has returned, and the next message records its own count.
-            run {
-                val hold = HeldRead(llm, 1, afterEngine = true)
-                llm.resetConversation(null, null, null, null)
-                assertTrue("the read never ran", hold.reached.await(10, TimeUnit.SECONDS))
-                ms("resetConversation while the first read is held past its wait") { llm.resetConversation(null, null, null, null) }
-                Thread.sleep(1_000)
-                val whileHeld = llm.getContextTokenCount()
-                hold.release.countDown()
-                Thread.sleep(1_000)
-                val returned = llm.getContextTokenCount()
-                generate(llm, "Say hello.", short)
-                val message = llm.getContextTokenCount()
-                println("[android-int][reset-count] second reset, first read held past its wait: count while held $whileHeld, " +
-                    "after the first read returned $returned, after the next message $message, reads ${hold.calls.get()}")
-                assertEquals("a read started while the first read held its claim", 1, hold.calls.get())
-                assertEquals("a count while the first read held its claim", -1.0, whileHeld, 0.0)
-                assertEquals("a count after the first read returned", -1.0, returned, 0.0)
-                assertTrue("no count after the next message: $message", message > 0)
-                llm.readContextTokens = read
-            }
+            val last = llm.execute(arrayOf(book), null, null)
+            Thread.sleep(500)
+            lateinit var unloading: com.margelo.nitro.core.Promise<Unit>
+            assertQuick("unload during a prefill") { unloading = llm.unload() }
+            assertFalse(llm.isReady())
+            assertTrue(llm.getHistory().isEmpty())
+            assertCancelled("unload during a prefill", last)
+            awaitResult(unloading).getOrThrow()
         } finally {
             llm.close()
         }
-        Teardowns.await(Teardowns.mark())
+    }
 
-        // close() during the read: not ready at once, and the engine is freed
-        // only after the read has returned.
-        val closing = HybridLiteRTLM()
-        closing.loadModelBlocking(model.absolutePath, llmConfig())
-        val heldForClose = HeldRead(closing, 1, afterEngine = false)
-        closing.resetConversation(null, null, null, null)
-        assertTrue("the read never ran", heldForClose.reached.await(10, TimeUnit.SECONDS))
-        assertTrue(ms("close during the read") { closing.close() } < 50.0)
-        assertFalse(closing.isReady())
-        val ticket = Teardowns.mark()
-        val freed = CountDownLatch(1)
-        thread { Teardowns.await(ticket); freed.countDown() }
-        assertFalse("close() freed the engine under the read", freed.await(2, TimeUnit.SECONDS))
-        heldForClose.release.countDown()
-        assertTrue("the engine was never freed", freed.await(30, TimeUnit.SECONDS))
-        assertEquals(-1.0, closing.getContextTokenCount(), 0.0)
-
-        // unload() during the read: it settles only after the read has returned.
-        val unloading = HybridLiteRTLM()
-        unloading.loadModelBlocking(model.absolutePath, llmConfig())
-        val heldForUnload = HeldRead(unloading, 1, afterEngine = false)
-        unloading.resetConversation(null, null, null, null)
-        assertTrue("the read never ran", heldForUnload.reached.await(10, TimeUnit.SECONDS))
-        val settled = CountDownLatch(1)
-        unloading.unload().then { settled.countDown() }.catch { settled.countDown() }
-        assertFalse(unloading.isReady())
-        assertFalse("unload() freed the engine under the read", settled.await(2, TimeUnit.SECONDS))
-        heldForUnload.release.countDown()
-        assertTrue("unload() never settled", settled.await(30, TimeUnit.SECONDS))
-        assertEquals(-1.0, unloading.getContextTokenCount(), 0.0)
-        unloading.close()
-        Teardowns.await(Teardowns.mark())
+    /**
+     * The engine drops a cancel that comes while it has no task for the message:
+     * while it prepares the input, and between taking that in and answering. A
+     * reset or unload() right after sending must cancel the message all the same.
+     */
+    @Test
+    fun testJc_aCancelRightAfterSendingIsNotLost() {
+        val model = modelFile()
+        val image = fixture("test.jpeg")
+        assumeTrue("model or test.jpeg not pushed — skipping", model != null && image != null)
+        ensureNativeInit()
+        releaseSharedEngine()
+        val long = options(maxOutputTokens = 512.0)
+        val llm = HybridLiteRTLM()
+        try {
+            llm.loadNow(model!!.absolutePath, llmConfig(multimodal = true))
+            assumeTrue("this bundle has no vision encoder", llm.hasVisionEncoder)
+            for (parts in listOf(arrayOf(essay), arrayOf(essay, mediaPart(PartType.IMAGE, image!!)))) {
+                for (streaming in listOf(false, true)) {
+                    for (delayMs in listOf(0L, 5L, 20L, 50L)) {
+                        val label = "${parts.size} part(s), ${if (streaming) "streaming" else "blocking"}, after $delayMs ms"
+                        val message = llm.execute(parts, if (streaming) { _, _ -> } else null, long)
+                        Thread.sleep(delayMs)
+                        llm.resetConversation(null, null, null, null)
+                        val start = System.nanoTime()
+                        assertCancelled(label, message)
+                        println("[android-int][cancel] $label: ended in ${(System.nanoTime() - start) / 1_000_000} ms")
+                        assertTrue("$label: left something in the transcript", llm.getHistory().isEmpty())
+                    }
+                }
+            }
+            val message = llm.execute(arrayOf(essay), null, long)
+            Thread.sleep(5)
+            val start = System.nanoTime()
+            awaitResult(llm.unload()).getOrThrow()
+            assertCancelled("unload() after 5 ms", message)
+            val sec = (System.nanoTime() - start) / 1e9
+            assertTrue("unload() waited the message out ($sec s)", sec < 10)
+        } finally {
+            llm.close()
+        }
     }
 
     /** numThreads reaches the CPU backend (LiteRT-LM 0.18's Backend.CPU(threadCount)); speed reported. */
@@ -975,7 +800,7 @@ class HybridLiteRTLMInstrumentedTest {
             val llm = HybridLiteRTLM()
             try {
                 // exactStats: the engine's decode rate, not the estimate.
-                llm.loadModelBlocking(
+                llm.loadNow(
                     model!!.absolutePath,
                     llmConfig(backend = Backend.CPU, numThreads = threads, exactStats = true),
                 )
@@ -993,6 +818,53 @@ class HybridLiteRTLMInstrumentedTest {
         val one = decodeTps(1.0)
         val default = decodeTps(null)
         println("[android-int][threads] decode ${"%.2f".format(one)} tok/s on 1 thread, ${"%.2f".format(default)} tok/s default")
+    }
+
+    /** Android's memory emergency frees the engine; the transcript stays readable, and the instance loads again. */
+    @Test
+    fun testL_aMemoryEmergencyKeepsTheTranscript() {
+        val model = modelFile()
+        assumeTrue("No .litertlm pushed — skipping", model != null)
+        ensureNativeInit()
+        releaseSharedEngine()
+        val llm = HybridLiteRTLM()
+        try {
+            llm.loadNow(model!!.absolutePath, llmConfig())
+            generate(llm, "Say hello.", options(maxOutputTokens = 16.0))
+            LiteRTLMRegistry.onTrimMemory(android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL)
+            assertFalse(llm.isReady())
+            assertEquals(listOf(Role.USER, Role.MODEL), llm.getHistory().map { it.role })
+            val refused = awaitResult(llm.execute(arrayOf(textPart("And now?")), null, null)).exceptionOrNull()
+            assertTrue("got: $refused", refused?.message?.contains("MODEL_NOT_LOADED") == true)
+            llm.loadNow(model.absolutePath, llmConfig())
+            assertTrue(llm.isReady())
+            assertTrue("a new model starts a new conversation", llm.getHistory().isEmpty())
+        } finally {
+            llm.close()
+        }
+    }
+
+    /** JS can drop an instance without close() (a reload of the app's code does): its engine goes with it. */
+    @Test
+    fun testLb_aDroppedInstanceFreesItsEngine() {
+        val model = modelFile()
+        assumeTrue("No .litertlm pushed — skipping", model != null)
+        ensureNativeInit()
+        releaseSharedEngine()
+        fun loadAndDrop(): Engine {
+            val llm = HybridLiteRTLM()
+            llm.setMemoryWarningCallback { _, _ -> }
+            llm.loadNow(model!!.absolutePath, llmConfig())
+            generate(llm, "Say hello.", options(maxOutputTokens = 4.0))
+            return HybridLiteRTLM::class.java.getDeclaredField("engine").apply { isAccessible = true }.get(llm) as Engine
+        }
+        val engine = loadAndDrop()
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60)
+        while (engine.isInitialized() && System.nanoTime() < deadline) {
+            Runtime.getRuntime().gc()
+            Thread.sleep(200)
+        }
+        assertFalse("the engine of a dropped instance was never freed", engine.isInitialized())
     }
 
     /**
@@ -1023,7 +895,7 @@ class HybridLiteRTLMInstrumentedTest {
 
         val llm = HybridLiteRTLM()
         try {
-            llm.loadModelBlocking(path, llmConfig(exactStats = true))
+            llm.loadNow(path, llmConfig(exactStats = true))
             assertFalse(
                 "the SDK's flag is process-wide: an engine created next must not inherit it",
                 com.google.ai.edge.litertlm.ExperimentalFlags.enableBenchmark,
@@ -1031,7 +903,7 @@ class HybridLiteRTLMInstrumentedTest {
 
             /**
              * One message: its stats, how much it grew the context, and the reply. It starts from
-             * [startsFrom] if given, else from the count once known (0 when a reset leaves it unknown).
+             * [startsFrom] if given, else from the count (0 when a reset leaves it unknown).
              */
             fun measure(
                 label: String,
@@ -1041,7 +913,7 @@ class HybridLiteRTLMInstrumentedTest {
                 thinking: ThinkingOptions? = null,
                 startsFrom: Double? = null,
             ): Triple<GenerationStats, Double, String> {
-                val before = startsFrom ?: knownContextTokens(llm).coerceAtLeast(0.0)
+                val before = startsFrom ?: llm.getContextTokenCount().coerceAtLeast(0.0)
                 val opts = options(maxOutputTokens = maxOut, thinking = thinking)
                 val reply = if (stream) generate(llm, prompt, opts).first
                     else awaitResult(llm.execute(arrayOf(textPart(prompt)), null, opts)).getOrThrow()
@@ -1168,9 +1040,9 @@ class HybridLiteRTLMInstrumentedTest {
             val exactCjk = send("CJK", cjk, 64.0)
 
             // The next load without the flag: the estimate, and a context count as exact as before.
-            llm.loadModelBlocking(path, llmConfig())
+            llm.loadNow(path, llmConfig())
             assertEquals("a new load leaves no stats of the last one", 0.0, llm.getStats().totalTokens, 0.0)
-            val before = knownContextTokens(llm)
+            val before = llm.getContextTokenCount()
             val (reply, _) = generate(llm, cjk, options(maxOutputTokens = 64.0))
             val estimate = llm.getStats()
             println(
@@ -1191,13 +1063,13 @@ class HybridLiteRTLMInstrumentedTest {
             assertEquals("a blocking message without the flag", 0.0, llm.getStats().timeToFirstToken, 0.0)
 
             // And back on with the next load.
-            llm.loadModelBlocking(path, llmConfig(exactStats = true))
+            llm.loadNow(path, llmConfig(exactStats = true))
             send("reloaded with the flag", explain, 16.0)
 
             // unload() and close() leave no stats either.
             awaitResult(llm.unload()).getOrThrow()
             assertEquals("after unload()", 0.0, llm.getStats().totalTokens, 0.0)
-            llm.loadModelBlocking(path, llmConfig(exactStats = true))
+            llm.loadNow(path, llmConfig(exactStats = true))
             send("loaded again", "Say hello.", 16.0)
             llm.close()
             assertEquals("after close()", 0.0, llm.getStats().totalTokens, 0.0)
@@ -1236,14 +1108,14 @@ class HybridLiteRTLMInstrumentedTest {
 
         val llm = HybridLiteRTLM()
         try {
-            llm.loadModelBlocking(
+            llm.loadNow(
                 model!!.absolutePath,
                 llmConfig(backend = Backend.CPU, multimodal = true, exactStats = true),
             )
             assumeTrue("this bundle has no vision or audio encoder", llm.hasVisionEncoder && llm.hasAudioEncoder)
             val mismatches = mutableListOf<String>()
             fun send(label: String, vararg parts: MultimodalPart) {
-                val before = knownContextTokens(llm)
+                val before = llm.getContextTokenCount()
                 val (text, _) = generateParts(llm, arrayOf(*parts), options(maxOutputTokens = 32.0))
                 val stats = llm.getStats()
                 val grew = llm.getContextTokenCount() - before
@@ -1291,7 +1163,7 @@ class HybridLiteRTLMInstrumentedTest {
             val label = if (exact) "with the flag" else "without the flag"
             val llm = HybridLiteRTLM()
             try {
-                llm.loadModelBlocking(model!!.absolutePath, llmConfig(exactStats = exact))
+                llm.loadNow(model!!.absolutePath, llmConfig(exactStats = exact))
                 streamed(llm, long).getOrThrow()
                 println("[android-int][exact-stats] $label: context ${llm.getContextTokenCount()} after the first long message")
                 val failed = streamed(llm, long)
@@ -1300,7 +1172,7 @@ class HybridLiteRTLMInstrumentedTest {
                 later[exact] = List(2) { streamed(llm, "Say hello.").fold({ "ran: $it" }, { "failed: $it" }) }
                 println("[android-int][exact-stats] $label: the next two messages ${later[exact]}")
                 llm.resetConversation(null, null, null, null)
-                val before = knownContextTokens(llm).coerceAtLeast(0.0)
+                val before = llm.getContextTokenCount().coerceAtLeast(0.0)
                 val (reply, _) = generate(llm, "Say hello.", options(maxOutputTokens = 16.0))
                 val stats = llm.getStats()
                 val grew = llm.getContextTokenCount() - before
@@ -1356,7 +1228,7 @@ class HybridLiteRTLMInstrumentedTest {
         releaseSharedEngine()
         val llm = HybridLiteRTLM()
         try {
-            llm.loadModelBlocking(
+            llm.loadNow(
                 model!!.absolutePath,
                 llmConfig(backend = Backend.CPU, multimodal = true, maxVisionTokensPerImage = 280.0),
             )
@@ -1386,20 +1258,18 @@ class HybridLiteRTLMInstrumentedTest {
 
     // ── Typed failures from the real SDK (src/core/nativeError.ts decodes these) ──
 
-    /** Run a load that must fail; returns the typed exception it threw. */
+    /** Run a load that must fail; returns the typed exception it rejects with. */
     private fun failedLoad(path: String, config: LLMConfig? = null): LiteRTLMNativeException {
         ensureNativeInit()
         val llm = HybridLiteRTLM()
         try {
-            llm.loadModelBlocking(path, config)
-        } catch (e: LiteRTLMNativeException) {
-            println("[android-int][errors] ${e.message}")
+            val error = awaitResult(llm.loadModel(path, config)).exceptionOrNull()
+            println("[android-int][errors] ${error?.message}")
             assertFalse("a failed load must leave the instance unloaded", llm.isReady())
-            return e
+            return error as LiteRTLMNativeException
         } finally {
             llm.close()
         }
-        throw AssertionError("loading $path should have failed")
     }
 
     @Test
@@ -1443,7 +1313,7 @@ class HybridLiteRTLMInstrumentedTest {
             ensureNativeInit()
             val llm = HybridLiteRTLM()
             try {
-                llm.loadModelBlocking(
+                llm.loadNow(
                     model!!.absolutePath,
                     llmConfig(backend = Backend.CPU, activationDataType = adt),
                 )
@@ -1459,6 +1329,10 @@ class HybridLiteRTLMInstrumentedTest {
         assertFalse("FLOAT32 generation was empty", f32.isBlank())
         assumeTrue("identical output under F32 and I8 — cannot tell whether the type was applied", f32 != i8)
     }
+
+    /** Loads a model and waits for it; throws what the load rejects with. */
+    private fun HybridLiteRTLM.loadNow(path: String, config: LLMConfig?) =
+        awaitResult(loadModel(path, config)).getOrThrow()
 
     /** Await a Nitro Promise from a test thread; returns its value or failure. */
     private fun <T> awaitResult(promise: com.margelo.nitro.core.Promise<T>): Result<T> {
@@ -1521,7 +1395,7 @@ class HybridLiteRTLMInstrumentedTest {
         val textOnly = HybridLiteRTLM()
         try {
             var t0 = System.nanoTime()
-            textOnly.loadModelBlocking(path, config(multimodal = false))
+            textOnly.loadNow(path, config(multimodal = false))
             println("[android-int][encoders] text-only load ${"%.1f".format((System.nanoTime() - t0) / 1e9)}s")
             assertFalse(textOnly.hasVisionEncoder)
             assertFalse(textOnly.hasAudioEncoder)
@@ -1540,7 +1414,7 @@ class HybridLiteRTLMInstrumentedTest {
         val multi = HybridLiteRTLM()
         try {
             val t0 = System.nanoTime()
-            multi.loadModelBlocking(path, config(multimodal = true))
+            multi.loadNow(path, config(multimodal = true))
             println("[android-int][encoders] multimodal load ${"%.1f".format((System.nanoTime() - t0) / 1e9)}s")
             assertEquals(bundleVision, multi.hasVisionEncoder)
             assertEquals(bundleAudio, multi.hasAudioEncoder)
