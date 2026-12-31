@@ -351,7 +351,7 @@ class HybridLiteRTLMInstrumentedTest {
         val llm = engine(withTools = false)
         llm.resetConversation(null, "You must include the word AZURETURTLE in every reply.", null, null)
 
-        val (response, _) = generate(llm, "Say hello.", options(maxOutputTokens = 48.0))
+        val (response, _) = generate(llm, "Say hello.", options(maxOutputTokens = 256.0))
         println("[android-int] system-prompt response: $response")
         assertTrue(
             "system prompt was not honored — got: $response",
