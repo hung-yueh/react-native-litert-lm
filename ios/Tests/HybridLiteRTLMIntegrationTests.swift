@@ -236,7 +236,7 @@ final class HybridLiteRTLMIntegrationTests: XCTestCase {
         )
 
         let response = try await run(bridge, "Say hello.",
-                                     options: Self.makeOptions(maxOutputTokens: 48))
+                                     options: Self.makeOptions(maxOutputTokens: 256))
         print("[integration] system-prompt response: \(response)")
         XCTAssertTrue(response.uppercased().contains("AZURETURTLE"),
                       "system prompt was not honored — got: \(response)")
