@@ -93,7 +93,8 @@ final class HybridModelStoreDownloadTests: XCTestCase {
     }
 
     /// The promise's result, or a failure when it has not settled within `seconds`.
-    private func settle(_ promise: Promise<String>, within seconds: TimeInterval = 10) -> Result<String, Error> {
+    /// A slow CI machine took over 10 s to send the first request.
+    private func settle(_ promise: Promise<String>, within seconds: TimeInterval = 60) -> Result<String, Error> {
         let settled = DispatchSemaphore(value: 0)
         let box = ResultBox()
         promise.then { path in
@@ -111,7 +112,7 @@ final class HybridModelStoreDownloadTests: XCTestCase {
     }
 
     /// The path the download resolved with; a rejection fails the test with the whole error.
-    private func resolved(_ promise: Promise<String>, within seconds: TimeInterval = 10,
+    private func resolved(_ promise: Promise<String>, within seconds: TimeInterval = 60,
                           file: StaticString = #filePath, line: UInt = #line) throws -> String {
         switch settle(promise, within: seconds) {
         case .success(let path):
