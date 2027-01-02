@@ -94,9 +94,12 @@ jobs:
           # CLiteRTLM.xcframework ships an arm64-only simulator slice; a generic
           # simulator build (arm64 + x86_64) finds no matching slice and the
           # CLiteRTLM module resolves for neither arch. Same flags as codeql.yml.
+          # Xcode 27 collects simulator diagnostics even when the tests pass, and
+          # waited 10 minutes for them until it gave up. Nothing here keeps them.
           xcodebuild test -workspace "$WORKSPACE" \
             -scheme react-native-litert-lm-Unit-Tests \
             -destination "platform=iOS Simulator,id=$SIMULATOR" \
+            -collect-test-diagnostics never \
             ARCHS=arm64 \
             EXCLUDED_ARCHS=x86_64
 
